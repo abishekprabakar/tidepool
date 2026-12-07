@@ -1,0 +1,36 @@
+{
+  "environment": {
+    "measured_at": "2026-12-07",
+    "cpu": "Apple M5",
+    "cores": 10,
+    "core_kinds": "4 super and 6 efficiency",
+    "memory_gb": "16",
+    "power": "mains",
+    "os": "macOS 26.5.1",
+    "docker": "Docker 29.7.2 with 10 CPUs and 7.7 GB of memory",
+    "go_version": "go1.27.2",
+    "coordinator": {
+      "lease_seconds": 0,
+      "max_expired_leases": 0,
+      "nightly_delay_seconds": 0,
+      "max_reruns": 0
+    }
+  },
+  "runs": [
+    {
+      "jobs": 2000,
+      "passed": 2000,
+      "failed": 0,
+      "wall_seconds": 2012.372,
+      "simulation_seconds": 1997.347,
+      "build_seconds": 3.658,
+      "load_before": {
+        "known": true,
+        "idle_percent": 80.88,
+        "busiest_process": "BTLEServer",
+        "busiest_percent": 97.8,
+        "memory_free_percent": 42
+      }
+    }
+  ]
+}

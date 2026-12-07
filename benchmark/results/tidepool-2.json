@@ -1,0 +1,148 @@
+{
+  "environment": {
+    "measured_at": "2026-12-07",
+    "cpu": "Apple M5",
+    "cores": 10,
+    "core_kinds": "4 super and 6 efficiency",
+    "memory_gb": "16",
+    "power": "mains",
+    "os": "macOS 26.5.1",
+    "docker": "Docker 29.7.2 with 10 CPUs and 7.7 GB of memory",
+    "go_version": "go1.27.2",
+    "coordinator": {
+      "lease_seconds": 15,
+      "max_expired_leases": 3,
+      "nightly_delay_seconds": 900,
+      "max_reruns": 2
+    }
+  },
+  "repetition": 2,
+  "edited_file": "dut/rv-secure-boot-soc/rtl/uart.v",
+  "load_before": {
+    "known": true,
+    "idle_percent": 80.61,
+    "busiest_process": "BTLEServer",
+    "busiest_percent": 97,
+    "memory_free_percent": 35
+  },
+  "cold": {
+    "regression_id": 1,
+    "jobs": 2000,
+    "passed": 2000,
+    "elapsed_seconds": 595.102958,
+    "cache_hits": 0,
+    "cache_misses": 2000,
+    "cache_stored": 2000,
+    "metrics": {
+      "regression_id": 1,
+      "jobs": 2000,
+      "workers": 4,
+      "queue_wait": {
+        "median": 298.37302850000003,
+        "p95": 564.92707585,
+        "max": 594.075828,
+        "total": 598179.6451560004
+      },
+      "cache_lookup": {
+        "median": 0.0041600000000000005,
+        "p95": 0.007991349999999998,
+        "max": 0.054114,
+        "total": 9.183148999999998
+      },
+      "simulation": {
+        "median": 1.141431876,
+        "p95": 1.3321813607500002,
+        "max": 1.801196958,
+        "total": 2330.2089094589965
+      },
+      "turnaround": {
+        "median": 299.7451495,
+        "p95": 566.16668265,
+        "max": 595.102958,
+        "total": 600552.3235710002
+      },
+      "build_seconds_total": 5.119673669,
+      "build_wait_seconds_total": 14.592931631999999
+    }
+  },
+  "warm_after_edit": {
+    "regression_id": 2,
+    "jobs": 2000,
+    "passed": 2000,
+    "elapsed_seconds": 312.151806,
+    "cache_hits": 1000,
+    "cache_misses": 1000,
+    "cache_stored": 1000,
+    "metrics": {
+      "regression_id": 2,
+      "jobs": 2000,
+      "workers": 4,
+      "queue_wait": {
+        "median": 161.2792345,
+        "p95": 297.29846009999994,
+        "max": 311.119102,
+        "total": 320208.7039680002
+      },
+      "cache_lookup": {
+        "median": 0.0040555,
+        "p95": 0.008279199999999999,
+        "max": 0.065008,
+        "total": 9.086479000000018
+      },
+      "simulation": {
+        "median": 1.1727616465,
+        "p95": 1.45651170275,
+        "max": 1.887568251,
+        "total": 1211.9460590790013
+      },
+      "turnaround": {
+        "median": 162.82764600000002,
+        "p95": 297.449412,
+        "max": 312.151806,
+        "total": 321450.06375500036
+      },
+      "build_seconds_total": 2.901193751,
+      "build_wait_seconds_total": 8.83445142
+    }
+  },
+  "warm_unchanged": {
+    "regression_id": 3,
+    "jobs": 2000,
+    "passed": 2000,
+    "elapsed_seconds": 3.603884,
+    "cache_hits": 2000,
+    "cache_misses": 0,
+    "cache_stored": 0,
+    "metrics": {
+      "regression_id": 3,
+      "jobs": 2000,
+      "workers": 4,
+      "queue_wait": {
+        "median": 1.93216,
+        "p95": 3.3604497499999995,
+        "max": 3.601825,
+        "total": 3887.4268120000065
+      },
+      "cache_lookup": {
+        "median": 0.0049535,
+        "p95": 0.007323949999999998,
+        "max": 0.094682,
+        "total": 9.471113000000013
+      },
+      "simulation": {
+        "median": 0,
+        "p95": 0,
+        "max": 0,
+        "total": 0
+      },
+      "turnaround": {
+        "median": 1.938101,
+        "p95": 3.3662737,
+        "max": 3.603884,
+        "total": 3896.8979249999998
+      },
+      "build_seconds_total": 0,
+      "build_wait_seconds_total": 0
+    }
+  }
+}

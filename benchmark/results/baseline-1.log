@@ -1,0 +1,17 @@
+ Volume tidepool-bench_model-cache Creating 
+ Volume tidepool-bench_harness-out Creating 
+ Network tidepool-bench_default Creating 
+ Network tidepool-bench_default Creating 
+ Volume tidepool-bench_model-cache Creating 
+ Volume tidepool-bench_harness-out Creating 
+ Volume tidepool-bench_model-cache Created 
+ Volume tidepool-bench_model-cache Created 
+ Volume tidepool-bench_harness-out Created 
+ Volume tidepool-bench_harness-out Created 
+ Network tidepool-bench_default Created 
+ Network tidepool-bench_default Created 
+ Container tidepool-bench-harness-run-8eac3d3e19b5 Creating 
+ Container tidepool-bench-harness-run-8eac3d3e19b5 Created 
+
+2000 jobs: 2000 passed, 0 failed, 1997.3s of simulation
+SWEEP_RESULT jobs=2000 passed=2000 failed=0 wall_seconds=2012.372 simulation_seconds=1997.347 build_seconds=3.658

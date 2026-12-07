@@ -9,10 +9,107 @@ The numbers describe these workloads on this machine: short Verilator simulation
 of a small SoC, run by a few workers in containers on one laptop. They say nothing
 about other designs, other simulators or a real compute farm.
 
-**The main benchmark has not been measured yet.** It runs one 2,000-job regression
-sequentially, on four workers with a cold cache, and with a warm cache after an RTL
-edit. `make benchmark` measures it and adds its section to this file. Until then
-this file has no number for how much faster tidepool runs a regression.
+## One regression, four ways
+
+Measured on 2026-12-07. Machine: Apple M5, 10 cores (4 super and 6 efficiency), 16 GB of memory, macOS 26.5.1, on mains power. Docker 29.7.2 with 10 CPUs and 7.7 GB of memory. go1.27.2.
+
+The machine was not reserved for the benchmark. What else it was doing, sampled over
+5 seconds just before each measurement started:
+
+* (a): 81% of the processors idle, busiest process `BTLEServer` at 98% of one core, 42% of memory free
+* (b) to (d), repetition 1: 76% of the processors idle, busiest process `BTLEServer` at 98% of one core, 33% of memory free
+* (b) to (d), repetition 2: 81% of the processors idle, busiest process `BTLEServer` at 97% of one core, 35% of memory free
+* (b) to (d), repetition 3: 87% of the processors idle, busiest process `BTLEServer` at 98% of one core, 34% of memory free
+
+The regression is all 8 tests with 250 seeds each: 2,000 jobs, each about one second of
+simulation. Half the tests run on the SoC model and half on the SHA-256 model.
+
+* **(a) Sequential baseline.** `tidepool harness sweep` in the worker image: one job
+  after another, no coordinator, no cache. This stands for a script that runs the
+  tests in a loop.
+* **(b) tidepool, cold cache.** A fresh stack with 4 workers and an empty cache.
+* **(c) tidepool, warm cache after an edit.** The same regression again after a
+  comment line was added to `dut/rv-secure-boot-soc/rtl/uart.v`, a file that only the SoC model contains.
+* **(d) tidepool, warm cache, nothing changed.** The same regression once more.
+
+Wall-clock for (a) is from the first job to the last, including compiling the two
+models. For (b) to (d) it is from the submission to the last result, by the
+coordinator's clock; (b) includes compiling the models, (c) recompiling the SoC model.
+Starting the containers is not included in any of them.
+
+| | Configuration | Wall-clock | Individual runs | Jobs simulated | Jobs from the cache | Against (a) |
+|---|---|---|---|---|---|---|
+| (a) | Sequential, one job at a time, no cache | 2012.4 s (33.5 min) | 2012.4 s | 2,000 | no cache | 1.0x |
+| (b) | tidepool, 4 workers, cold cache | 585.8 s (9.8 min) | 585.8, 595.1, 575.9 s | 2,000 | 0 (0.0%) | 3.4x faster |
+| (c) | tidepool, 4 workers, warm cache after editing `uart.v` | 301.0 s (5.0 min) | 301.0, 312.2, 286.6 s | 1,000 | 1,000 (50.0%) | 6.7x faster |
+| (d) | tidepool, 4 workers, warm cache, nothing changed | 3.6 s | 4.1, 3.6, 3.5 s | 0 | 2,000 (100.0%) | about 560x faster |
+
+Where a configuration was run more than once, the wall-clock is the median. (b), (c) and
+(d) were each run 3 times, every time on a freshly started stack. (a) was run once.
+One sequential run took 2012.4 s (33.5 min). Three times that is 101 minutes, and the runs of (b) to (d) took
+44 minutes together: 145 minutes, past the two hours set for the whole benchmark. (a) is a
+single measurement and should be read as one: there is no second run to show how much
+it varies.
+
+### Where the time went
+
+Queue wait is from a job being queued to a worker taking it. Cache lookup is from
+there to the coordinator's answer: the worker hashing the test's source files, and one
+request. Simulation is the simulator's own run time.
+
+| | (a) sequential | (b) | (c) | (d) |
+|---|---|---|---|---|
+| Wall-clock | 2012.4 s (33.5 min) | 585.8 s (9.8 min) | 301.0 s (5.0 min) | 3.6 s |
+| Jobs simulated | 2,000 | 2,000 | 1,000 | 0 |
+| Simulation, summed over the jobs | 1997.3 s (33.3 min) | 2293.8 s (38.2 min) | 1169.0 s (19.5 min) | 0.0 s |
+| Simulation per simulated job, mean | 1.00 s | 1.15 s | 1.17 s | none ran |
+| Compiling the models | 3.7 s | 5.4 s | 2.8 s | 0.0 s |
+| Workers waiting for another worker's compile | no workers | 16.4 s | 7.8 s | 0.0 s |
+| Cache lookup, summed over the jobs | no cache | 8.6 s | 8.9 s | 9.5 s |
+| Cache lookup per job, median | no cache | 4.0 ms | 3.9 ms | 5.0 ms |
+| Queue wait per job, median | no queue | 299.1 s (5.0 min) | 150.6 s (2.5 min) | 1.9 s |
+| Queue wait per job, 95th percentile | no queue | 556.2 s (9.3 min) | 285.7 s (4.8 min) | 3.4 s |
+
+Each tidepool column shows the run whose wall-clock is the median of its configuration.
+
+Compiling the models, in every run: (b) 5.4, 5.1, 5.0 s; (c) 2.8, 2.9, 0.2 s.
+The compile step goes through `ccache`, which the Verilator image contains and which
+keeps compiled objects inside each container. A comment line changes none of the C++
+that Verilator generates. So the recompile in (c) takes a fraction of a second if the
+first SoC job goes to the worker that compiled the SoC model in (b), and longer if it
+goes to another worker.
+The benchmark does not control or record which worker that is.
+
+### What the numbers say
+
+**Running in parallel: 3.4x with 4 workers.** 4 workers cannot be more than 4 times faster
+than one. Where the rest went can be read from the table.
+A simulation takes longer when 4 run at once: 1.15 s per job in (b) against 1.00 s
+in (a), 15% more. The benchmark does not show why; on a laptop the usual suspects are
+cores that are not all equally fast and simulators competing for memory and cache.
+The 2293.8 s (38.2 min) of simulation in (b), spread evenly over
+4 workers, would take 573.4 s (9.6 min); the run took 585.8 s (9.8 min). The other 12.4 s are compiling the
+models at the start, while the other workers wait, and the steps around each job:
+lease, cache lookup, starting the simulator, uploading the log.
+
+**The cache after an edit: 50.0% of the jobs skipped, 49% of the time saved.** Editing `uart.v`
+changed the SoC model, so the 1,000 SoC jobs ran again; the 1,000 SHA-256 jobs were answered
+from the cache. (c) took 301.0 s (5.0 min) against 585.8 s (9.8 min) for (b). The saving follows the hit
+rate, and the hit rate follows how much of the design an edit touches. This edit
+was chosen to touch half of the tests. An edit to a file every test uses would leave
+nothing to reuse, and the whole regression would run again.
+
+**Nothing changed: 3.6 s for 2,000 jobs.** No simulation runs and no model is compiled. What is left
+is one lease and one cache lookup per job; the lookup takes 5.0 ms at the median. This is
+the floor for a regression of this size on this stack.
+
+**What the cache costs when it does not help.** In (b) every job asks the cache and
+none gets an answer. The lookups add up to 8.6 s, which is 0.4% of the time the 4 workers
+had between them during the run.
+
+**Queue wait is the backlog, not overhead.** All 2,000 jobs are queued at the same moment
+and 4 workers take them in turn, so how long a job waits depends on its place in the
+queue. The median wait in (b) is 299.1 s (5.0 min), 51% of the 585.8 s (9.8 min) the run took.
 
 ## Priority scheduling
 
