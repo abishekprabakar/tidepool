@@ -268,6 +268,17 @@ func (b *Builder) finishBuild(tb Testbench, model *Model, tempDir string, modelD
 	if err := checkDeclaredInputs(b.root, b.buildDir, tempDir, tb.InputFiles()); err != nil {
 		return err
 	}
+	// The fingerprint was taken before compiling. If a source file was
+	// edited while the compiler ran, the model may be built from a mixture
+	// of old and new files, and it would be stored under a fingerprint that
+	// describes neither. Such a model is thrown away.
+	fingerprintNow, err := ModelFingerprint(b.root, tb, b.simulatorVersion)
+	if err != nil {
+		return fmt.Errorf("fingerprint inputs after the build: %w", err)
+	}
+	if fingerprintNow != model.Fingerprint {
+		return errors.New("an input file changed while the model was being built; the model was discarded")
+	}
 	if err := b.writeModelRecord(tb, *model, tempDir); err != nil {
 		return err
 	}

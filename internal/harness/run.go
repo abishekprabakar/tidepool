@@ -90,6 +90,9 @@ type Result struct {
 	Cycles      uint64  `json:"cycles"`       // simulated clock cycles, from the testbench
 	WallSeconds float64 `json:"wall_seconds"` // time spent running the simulator
 	LogPath     string  `json:"log_path"`
+	// OutputHash is the SHA-256 of what the testbench printed. Two runs of
+	// the same job give the same value; see hashTestbenchOutput.
+	OutputHash string `json:"output_hash,omitempty"`
 
 	ModelFingerprint string `json:"model_fingerprint"`
 	// ModelReused is true when the model already existed, so this run did
@@ -297,6 +300,7 @@ func simulate(ctx context.Context, tb Testbench, model Model, result *Result, lo
 	logText := string(logData)
 	summary := parseTBResult(logText)
 	result.Cycles = summary.Cycles
+	result.OutputHash = hashTestbenchOutput(logText)
 
 	if exitCode == exitUsage && signalName == "" {
 		return fmt.Errorf("testbench rejected the run of %s seed %d:\n%s",

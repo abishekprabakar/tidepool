@@ -16,6 +16,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/abishekprabakar/tidepool/internal/testrepo"
 )
 
 // Small cycle budgets keep each simulation to a few milliseconds.
@@ -751,5 +753,130 @@ func TestIntegrationConcurrentBuildsCompileOnce(t *testing.T) {
 	}
 	if compiled != 1 {
 		t.Errorf("%d of %d callers compiled the model, want exactly 1", compiled, callers)
+	}
+}
+
+// Two runs of the same job print the same testbench output, so they get the
+// same output hash. The cache audit depends on this.
+func TestIntegrationOutputHashIsTheSameForTheSameJob(t *testing.T) {
+	runner := integrationRunner(t)
+	for _, test := range []string{"rand_mix", "sha_multi"} {
+		first := runOnce(t, runner, test, 11, nil)
+		second := runOnce(t, runner, test, 11, nil)
+		other := runOnce(t, runner, test, 12, nil)
+
+		if len(first.OutputHash) != 64 {
+			t.Errorf("%s: output hash %q is not a SHA-256", test, first.OutputHash)
+		}
+		if first.OutputHash != second.OutputHash {
+			t.Errorf("%s: two runs of seed 11 have different output hashes", test)
+		}
+		if first.OutputHash == other.OutputHash {
+			t.Errorf("%s: seeds 11 and 12 have the same output hash", test)
+		}
+	}
+}
+
+// editingVerilator writes a stand-in for the verilator command that appends
+// a comment to a source file and then runs the real Verilator. It imitates
+// someone saving a file while a build is in progress.
+func editingVerilator(t *testing.T, fileToEdit string) string {
+	t.Helper()
+	script := filepath.Join(t.TempDir(), "editing-verilator.sh")
+	content := `#!/bin/sh
+if [ "$1" = "--version" ]; then
+    exec verilator --version
+fi
+echo "// edited while the build was running" >> "` + fileToEdit + `"
+exec verilator "$@"
+`
+	if err := os.WriteFile(script, []byte(content), 0o755); err != nil {
+		t.Fatalf("write editing verilator: %v", err)
+	}
+	return script
+}
+
+// A model whose inputs changed while it was being compiled must not be kept:
+// its fingerprint was taken before the edit, so it would describe sources
+// the model was not built from.
+func TestIntegrationInputChangedDuringBuildDiscardsModel(t *testing.T) {
+	integrationBuilder(t) // applies the skip rules
+	root := testrepo.Copy(t, repositoryRoot(t))
+	builder, err := NewBuilder(context.Background(), root, filepath.Join(t.TempDir(), "build"))
+	if err != nil {
+		t.Fatalf("NewBuilder: %v", err)
+	}
+	manifest, err := LoadManifest(filepath.Join(root, "tb", "manifest.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tb, err := manifest.FindTestbench("sha256")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	realVerilator := builder.verilator
+	builder.verilator = editingVerilator(t, filepath.Join(root, tb.RTLFiles[0]))
+	_, err = builder.EnsureBuilt(context.Background(), tb)
+	if err == nil {
+		t.Fatal("a model was kept although an input file changed during the build")
+	}
+	if !strings.Contains(err.Error(), "changed while the model was being built") {
+		t.Errorf("error does not explain the problem: %v", err)
+	}
+
+	// With the file left alone, the next build succeeds, under the
+	// fingerprint of the edited sources.
+	builder.verilator = realVerilator
+	model, err := builder.EnsureBuilt(context.Background(), tb)
+	if err != nil {
+		t.Fatalf("build after the edit: %v", err)
+	}
+	if model.Reused {
+		t.Error("the discarded model was found and reused")
+	}
+}
+
+// The fingerprint Facts reports for a job is the fingerprint of the model Run
+// then uses. The result cache key is built from the first and checked
+// against the second.
+func TestIntegrationFactsMatchTheModelThatRuns(t *testing.T) {
+	integrationBuilder(t) // applies the skip rules
+	root := testrepo.Copy(t, repositoryRoot(t))
+	builder, err := NewBuilder(context.Background(), root, filepath.Join(t.TempDir(), "build"))
+	if err != nil {
+		t.Fatalf("NewBuilder: %v", err)
+	}
+	runner := NewLiveRunner(builder)
+
+	facts, err := runner.Facts("sha_single", smallShaBudget)
+	if err != nil {
+		t.Fatalf("Facts: %v", err)
+	}
+	result, err := runner.Run(context.Background(), RunRequest{
+		Test:        "sha_single",
+		Seed:        3,
+		CycleBudget: smallShaBudget,
+		LogPath:     filepath.Join(t.TempDir(), "run.log"),
+	})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if result.Status != StatusPass {
+		t.Fatalf("status %q: %s", result.Status, result.FailureMessage)
+	}
+	if result.ModelFingerprint != facts.ModelFingerprint || result.CycleBudget != facts.CycleBudget {
+		t.Errorf("run used model %s and budget %d; facts said %s and %d",
+			result.ModelFingerprint, result.CycleBudget, facts.ModelFingerprint, facts.CycleBudget)
+	}
+
+	// After an RTL edit, both move together.
+	testrepo.AppendLine(t, root, "dut/rv-secure-boot-soc/rtl/sha256_accel.v", "// a comment")
+	factsAfter, err := runner.Facts("sha_single", smallShaBudget)
+	if err != nil {
+		t.Fatalf("Facts after the edit: %v", err)
+	}
+	if factsAfter.ModelFingerprint == facts.ModelFingerprint {
+		t.Error("facts did not change after the RTL edit")
 	}
 }

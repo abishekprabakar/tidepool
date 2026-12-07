@@ -1,6 +1,9 @@
 package harness
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestParseTBResult(t *testing.T) {
 	log := `[soc_tb] test=rand_mix seed=5 cycle_budget=7000000
@@ -55,5 +58,47 @@ func TestFirstErrorLine(t *testing.T) {
 
 	if line := firstErrorLine("[soc_tb] PASS\n"); line != "" {
 		t.Errorf("found an error line in a clean log: %q", line)
+	}
+}
+
+// The output hash must depend on what the testbench printed and on nothing
+// else: not on when the run happened or how long it took.
+func TestHashTestbenchOutputIgnoresHarnessLines(t *testing.T) {
+	firstRun := `[harness] test=rand_mix seed=5 testbench=soc
+[harness] started 2026-12-01T10:00:00Z
+[soc_tb] stimulus checksum a69e7b353726c5a2
+[soc_tb] PASS
+TB_RESULT status=pass cycles=1000
+[harness] finished 2026-12-01T10:00:01Z status=pass exit_code=0 wall=1.004s
+`
+	secondRun := `[harness] test=rand_mix seed=5 testbench=soc
+[harness] started 2026-12-02T22:30:00Z
+[harness] model=12023d752d2b5ddf already built
+[soc_tb] stimulus checksum a69e7b353726c5a2
+[soc_tb] PASS
+TB_RESULT status=pass cycles=1000
+[harness] finished 2026-12-02T22:30:02Z status=pass exit_code=0 wall=2.310s
+`
+	if hashTestbenchOutput(firstRun) != hashTestbenchOutput(secondRun) {
+		t.Error("two runs with the same testbench output got different hashes")
+	}
+
+	differentOutput := strings.Replace(secondRun, "a69e7b353726c5a2", "0000000000000000", 1)
+	if hashTestbenchOutput(firstRun) == hashTestbenchOutput(differentOutput) {
+		t.Error("a different stimulus checksum did not change the hash")
+	}
+	differentCycles := strings.Replace(secondRun, "cycles=1000", "cycles=1001", 1)
+	if hashTestbenchOutput(firstRun) == hashTestbenchOutput(differentCycles) {
+		t.Error("a different cycle count did not change the hash")
+	}
+}
+
+// A harness failure line also carries a wall-clock time and must not count.
+func TestHashTestbenchOutputIgnoresHarnessErrorLines(t *testing.T) {
+	base := "[soc_tb] running\n"
+	first := base + "%Error: [harness] simulator terminated by signal: killed, after 0.412s\n"
+	second := base + "%Error: [harness] simulator terminated by signal: killed, after 0.598s\n"
+	if hashTestbenchOutput(first) != hashTestbenchOutput(second) {
+		t.Error("the harness's own error line changed the hash")
 	}
 }

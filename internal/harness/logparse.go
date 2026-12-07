@@ -1,6 +1,8 @@
 package harness
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"strconv"
 	"strings"
 )
@@ -63,4 +65,27 @@ func firstErrorLine(log string) string {
 		}
 	}
 	return ""
+}
+
+// harnessMarker is part of every line the harness itself writes into a log.
+const harnessMarker = "[harness]"
+
+// hashTestbenchOutput returns the SHA-256 of the lines of a log that the
+// testbench wrote, leaving out the harness's own lines.
+//
+// The harness's lines carry dates and wall-clock times and differ from run to
+// run. The testbench's lines are a function of the model, the test, the seed
+// and the cycle budget, so two runs of the same job must give the same hash.
+// The cache audit relies on that to tell whether a re-run reproduced a stored
+// result exactly, not merely whether it also passed.
+func hashTestbenchOutput(log string) string {
+	hasher := sha256.New()
+	for _, line := range strings.Split(log, "\n") {
+		if strings.Contains(line, harnessMarker) {
+			continue
+		}
+		hasher.Write([]byte(strings.TrimRight(line, "\r")))
+		hasher.Write([]byte{'\n'})
+	}
+	return hex.EncodeToString(hasher.Sum(nil))
 }
