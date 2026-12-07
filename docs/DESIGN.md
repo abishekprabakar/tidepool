@@ -83,9 +83,9 @@ runs it cannot circulate forever.
 a worker may die, or stall past its lease and then wake up. What happens
 exactly once is *recording a result*. The statement that stores a result only
 matches while the reported token is the job's current lease, so a worker whose
-lease expired is refused, and a unique index allows one result per job even if
-that code were wrong. A job is never lost because it only leaves the queue by
-being leased, and a lease always ends in a result or in an expiry.
+lease expired is refused, and a unique index allows one result per run of a
+job even if that code were wrong. A job is never lost because it only leaves
+the queue by being leased, and a lease always ends in a result or in an expiry.
 
 **Result cache.** Before running a job, the worker reports the facts about its
 checkout and itself: the model fingerprint, the cycle budget, the worker image
@@ -99,10 +99,28 @@ with the stored results (`--audit-percent`); a stored result that is not
 reproduced is withdrawn and reported. Why this is safe, and where it is not,
 is in [CACHE_CORRECTNESS.md](CACHE_CORRECTNESS.md).
 
-**Flaky detection and triage** *(planned)*. A failing job is rerun up to twice;
-if the outcomes disagree the test is marked flaky. Failure messages are
-normalized (numbers, hex values, timestamps and paths removed) and hashed into
-a signature, and failures are grouped by signature.
+**Flaky detection.** A job that fails goes back in the queue and is run again,
+up to two more times. If a later run passes, or fails in a different way, the
+runs disagree and the job's verdict is `flaky`. If all three runs fail the
+same way, it is `fail`. A job that passes its first run is not run again, and
+an error (a build that failed, a worker that could not run the test) ends the
+job at once, because running it again would test the infrastructure. A flaky
+job's cache key is quarantined, and a flakiness rate is kept per test: flaky
+runs divided by total runs, counting only jobs that actually ran.
+
+**Triage.** The first error line of a failing run is normalized: timestamps,
+file paths, hex values and numbers are replaced by placeholders, so "CPU trap
+at cycle 16878 pc=0x1098" and "CPU trap at cycle 34922 pc=0x1004" become the
+same text. The failure kind and the normalized text are hashed into a
+signature. `tidepool triage` lists a regression's failures by signature, with
+counts and one example job whose log shows the failure.
+
+**Priorities.** Each job gets a rank when it is queued: the time it was
+queued, plus a delay (15 minutes by default) if it belongs to a nightly
+regression. Workers take the job with the earliest rank. A premerge job
+therefore goes ahead of nightly jobs queued less than 15 minutes before it,
+and a nightly job that has waited longer than that goes ahead of new premerge
+jobs, so nightly work cannot starve. Running jobs are never interrupted.
 
 ## Key tradeoffs
 
@@ -148,7 +166,21 @@ time.
 **Only failures are rerun.** A flaky test that happens to pass is recorded as a
 pass, and the cache then serves that pass until an input changes. Catching it
 for certain would mean running every job more than once. The cache audit is
-the cheaper answer: it runs a chosen share of the cache hits again.
+the cheaper answer: it runs a chosen share of the cache hits again. The rule
+also misses in the other direction. Take a job that fails on half of its runs:
+by arithmetic, half the time its first run passes and nothing is noticed, an
+eighth of the time it fails three times in a row and is reported as a real
+failure, and the remaining three eighths of the time it is marked flaky.
+
+**A flaky job does not fail the regression.** `submit --wait` exits with an
+error for failures and errors, not for flaky jobs: telling the two apart is
+only useful if the flaky ones stop blocking people. They are still counted
+and listed, and the flakiness rate shows which tests to fix.
+
+**Aging is a fixed head start, not a growing priority.** A rank is computed
+once and never updated, so the queue is one indexed ORDER BY and no job row
+changes while it waits. The cost is that the policy has one knob: the delay.
+A scheme with several priority levels or weights per team would need more.
 
 ## What exists
 
@@ -157,8 +189,5 @@ the cheaper answer: it runs a chosen share of the cache hits again.
 | Design snapshot, two testbenches, harness, fault injection, worker image | built |
 | Coordinator, workers, leases, heartbeats, requeue, REST API, CLI | built |
 | Result cache, `--no-cache`, cache audit | built |
-| Flaky detection, triage, priorities | planned |
+| Flaky detection, per-test flakiness rate, failure triage, priorities with aging | built |
 | Dashboard, metrics, benchmark | planned |
-
-Until priorities are built, jobs are handed out in the order they were
-submitted; a regression's priority is stored but not yet used.

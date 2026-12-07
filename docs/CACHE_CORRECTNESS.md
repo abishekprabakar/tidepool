@@ -128,8 +128,9 @@ Only a **pass** is stored.
   again anyway, and a failure seen once may be a flaky one. This is stricter
   than necessary for a failure that is known to repeat, and it costs a re-run
   of every failing job in every regression.
-* A result from a run that **did not ask the cache** is not stored: a
-  regression submitted with `--no-cache`, or a worker without an image digest.
+* A result from a run that **was told to bypass the cache** is not stored: a
+  job of a regression submitted with `--no-cache`, a rerun of a job that
+  failed, or any job on a worker without an image digest.
 * A result under a **quarantined** key is not stored (next section).
 
 The rule is in one function, `store.CacheableStatus`, and the database
@@ -158,10 +159,32 @@ change.
 
 Two things quarantine a key:
 
-1. An audit mismatch (below). This is built.
-2. A job being marked flaky. Flaky detection is the next milestone; it will
-   call the same function, `Store.QuarantineCacheKey`, with the reason
-   `flaky`. The function and its tests exist now.
+1. **An audit mismatch** (next section).
+2. **A flaky verdict.** A job that fails is run again, up to two more times.
+   If the runs disagree, the job is flaky and every cache key computed for it
+   is quarantined in the same transaction that records the verdict
+   (`TestFlakyJobQuarantinesItsCacheKey`).
+
+Three details make the second one hold together:
+
+* **A rerun never reads the cache.** If another regression stored a pass under
+  the same key between the failing run and the rerun, the rerun still runs:
+  the point of a rerun is to see what the job does now
+  (`TestRerunIsNeverAnsweredFromTheCache`).
+* **The passing rerun is not stored.** Reruns do not write to the cache
+  either, so the pass that revealed the flakiness cannot become a cached pass.
+* **The key is known even when the cache is not used.** A worker asks the
+  coordinator about every job, including the jobs of a `--no-cache` regression
+  and reruns; the answer is then "bypass", but the key is recorded on the
+  attempt. So when a `--no-cache` run finds a job flaky, a pass that an
+  earlier regression stored for the same job is withdrawn
+  (`TestFlakyVerdictWithdrawsAnEarlierStoredPass`). With fake and with real
+  simulations: `TestFlakyJobsAreDetectedAndKeptOutOfTheCache`,
+  `TestRealFailingAndFlakyJobs`.
+
+A job that fails the same way on every run is not flaky and quarantines
+nothing; there was never anything stored for it
+(`TestConsistentFailureDoesNotQuarantine`).
 
 What this does not cover: a flaky test whose first run happens to pass is
 stored as a pass. Later regressions get a hit and do not run it, so its
@@ -199,7 +222,9 @@ The outcome is one of:
   stays.
 
 The audited job gets the result of its re-run, since that is what was just
-observed.
+observed. If the re-run failed, the job is then treated like any failing job:
+it is run again, and ends as flaky or as a failure
+(`TestAuditedJobThatFlakesIsBothAMismatchAndFlaky`).
 
 **Where the outcome is reported.** `tidepool status` shows the counts and
 lists every mismatch:

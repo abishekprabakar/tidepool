@@ -14,11 +14,12 @@ This is a personal project and it is not finished. The design is in
 | Design under test, two seeded testbenches, test harness, fault injection, worker image | built |
 | Coordinator, workers, leases, requeue after a worker dies, REST API, CLI | built |
 | Result cache keyed by content hash, `--no-cache`, cache audit | built |
-| Flaky detection, failure triage, priorities | not built |
-| Dashboard, metrics, benchmark | not built |
+| Flaky detection, per-test flakiness rate, failure triage, premerge/nightly priorities with aging | built |
+| Dashboard, metrics, the 2,000-job benchmark | not built |
 
-There are no performance numbers yet. When there are, they will be in
-`benchmark/RESULTS.md`.
+Measured numbers are in [benchmark/RESULTS.md](benchmark/RESULTS.md) and
+nowhere else. So far it holds one measurement, of queue priorities; the main
+benchmark is not done yet.
 
 ## The workload
 
@@ -116,6 +117,52 @@ Start the stack with `make up`, not `docker compose up`: the cache key needs
 the digest of the worker image, which `make up` reads from Docker and passes
 to the workers. Without it the workers run every job.
 
+## Failures: flaky or real, and grouped by cause
+
+A job that fails is run again, up to two more times. If the runs disagree
+(it passes when run again, or fails in a different way) the job is `flaky`;
+if it fails the same way three times it is `fail`. A job that passes the
+first time is not run again.
+
+```sh
+make submit SPEC=examples/faults.yaml   # 200 short jobs with injected faults; some fail every time, some only sometimes
+make status ID=1                        # counts passed, failed and flaky, and lists the tests that had flaky jobs
+make triage ID=1                        # the failures grouped by cause, each with a count and an example job
+make tests                              # per test: runs, passed, failed, flaky, flakiness rate
+```
+
+`triage` groups failures by signature. The signature is a hash of the
+failure's kind and its first error line with the variable parts removed
+(numbers, hex values, timestamps, paths), so the same illegal instruction at
+two different cycles is one group. Each group names an example job;
+`make job ID=<n>` and `bin/tidepool log <n>` show it.
+
+The flakiness rate of a test is its flaky runs divided by its total runs,
+where a run is a job that was actually run and gave a verdict; jobs answered
+from the cache do not count. A flaky job's cache entry is withdrawn, so the
+job runs for real in every later regression.
+
+`submit --wait` exits with an error if a job failed or ended in an error. A
+flaky job is reported but does not make the exit status non-zero.
+
+## Premerge before nightly
+
+A regression file says `priority: premerge` or `priority: nightly`. A premerge
+job goes ahead of nightly jobs that are waiting in the queue; a job that is
+already running is not interrupted. So that nightly work cannot starve, a
+nightly job that has waited 15 minutes (`TIDEPOOL_NIGHTLY_DELAY`) is no longer
+overtaken by new premerge jobs.
+
+```sh
+make submit SPEC=examples/hundred.yaml ARGS=--no-cache    # nightly, in one terminal
+make submit SPEC=examples/premerge.yaml ARGS=--no-cache   # premerge, in another, a few seconds later
+```
+
+`sh benchmark/priority.sh` measures the effect on a stack of its own: a
+50-job premerge regression submitted during a 500-job nightly one, with
+priorities on and off. The numbers are in
+[benchmark/RESULTS.md](benchmark/RESULTS.md).
+
 ## Running the harness on its own
 
 The harness runs tests directly, one after another, without a coordinator.
@@ -160,10 +207,12 @@ make e2e              # starts a separate stack twice: kills a worker container 
 ## Layout
 
 ```
-cmd/tidepool/          command-line entry point: coordinator, worker, submit, status, job, log, verify, harness
+cmd/tidepool/          command-line entry point: coordinator, worker, submit, status, triage, tests, job, log, verify, harness
 internal/api/          the data exchanged over REST; the regression file format
 internal/cachekey/     the result cache key: what goes into it and how it is hashed
-internal/store/        Postgres: schema migrations, the job queue, leases, results, the result cache
+internal/store/        Postgres: schema migrations, the job queue and its order, leases, results, reruns, the result cache
+internal/flaky/        the rule that decides between rerun, pass, fail and flaky
+internal/triage/       failure message normalization and signatures
 internal/coordinator/  the REST server and the loop that expires leases
 internal/worker/       the worker loop: lease, ask the cache, run, heartbeat, report
 internal/client/       Go client for the REST API
@@ -179,6 +228,7 @@ examples/              example regression files
 configs/               example fault injection settings
 docker/                Dockerfile and the pinned image digests
 test/e2e/              end-to-end tests against the real containers
+benchmark/             measurement scripts, raw results and RESULTS.md
 docs/DESIGN.md         design document
 docs/CACHE_CORRECTNESS.md   when a cached result may be used, and how that is enforced and checked
 ```
