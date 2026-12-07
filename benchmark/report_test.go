@@ -1,6 +1,9 @@
 package main
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestRatioRoundsALargeRatioToTheNearestTen(t *testing.T) {
 	cases := map[float64]string{
@@ -38,6 +41,25 @@ func TestMachineDescriptionSaysWhenThePowerSourceIsNotKnown(t *testing.T) {
 	want = "Apple M5, 10 cores (4 super and 6 efficiency), 16 GB of memory, macOS 26.5.1, on mains power. Docker 29.7.2. go1.27.2."
 	if got := machine.describe(); got != want {
 		t.Errorf("describe = %q, want %q", got, want)
+	}
+
+	// The code that was measured is named when it was recorded.
+	machine.Commit = "0123456789ab"
+	if got := machine.describe(); got != want+" tidepool at commit 0123456789ab." {
+		t.Errorf("describe with a commit = %q", got)
+	}
+}
+
+// The commit of this checkout can be read, and the benchmark's own result
+// files do not count as changes to it.
+func TestMeasuredCommitNamesTheCheckout(t *testing.T) {
+	commit := measuredCommit()
+	if commit == "" {
+		t.Skip("not in a git checkout")
+	}
+	hash, _, _ := strings.Cut(commit, " ")
+	if len(hash) != 12 {
+		t.Errorf("measuredCommit = %q, want a 12-character commit id first", commit)
 	}
 }
 

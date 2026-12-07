@@ -26,6 +26,11 @@ type Environment struct {
 	OS        string `json:"os"`
 	Docker    string `json:"docker"`
 	GoVersion string `json:"go_version"`
+	// Commit names the code that was measured: the git commit of the
+	// checkout, followed by " with uncommitted changes" if the checkout
+	// differed from it. Empty if it could not be read, and in results
+	// recorded before this field existed.
+	Commit string `json:"commit,omitempty"`
 
 	Coordinator api.CoordinatorInfo `json:"coordinator"`
 }
@@ -45,6 +50,7 @@ func describeEnvironment(info api.CoordinatorInfo) Environment {
 		MeasuredAt:  time.Now().UTC().Format("2006-01-02"),
 		Cores:       runtime.NumCPU(),
 		GoVersion:   runtime.Version(),
+		Commit:      measuredCommit(),
 		Coordinator: info,
 	}
 	switch runtime.GOOS {
@@ -75,6 +81,22 @@ func describeEnvironment(info api.CoordinatorInfo) Environment {
 	return environment
 }
 
+// measuredCommit names the code a measurement is taken on. The benchmark's
+// own output files are left out of the check for uncommitted changes,
+// because every measurement rewrites them.
+func measuredCommit() string {
+	commit := commandOutput("git", "rev-parse", "--short=12", "HEAD")
+	if commit == "" {
+		return ""
+	}
+	changes := commandOutput("git", "status", "--porcelain", "--",
+		":(top)", ":(top,exclude)benchmark/results", ":(top,exclude)benchmark/RESULTS.md")
+	if changes != "" {
+		return commit + " with uncommitted changes"
+	}
+	return commit
+}
+
 // macCoreKinds reads how many cores of each kind an Apple machine has, in
 // the names the machine itself uses for them: "4 super and 6 efficiency". It
 // returns an empty string if the machine has one kind or does not say.
@@ -101,7 +123,11 @@ func (e Environment) describe() string {
 	} else {
 		machine += ", power source not recorded"
 	}
-	return fmt.Sprintf("%s. %s. %s.", machine, e.Docker, e.GoVersion)
+	text := fmt.Sprintf("%s. %s. %s.", machine, e.Docker, e.GoVersion)
+	if e.Commit != "" {
+		text += fmt.Sprintf(" tidepool at commit %s.", e.Commit)
+	}
+	return text
 }
 
 // bytesToGB formats a byte count as gigabytes, with one decimal unless it is
