@@ -28,6 +28,17 @@
 
 name: tidepool
 
+# What every tidepool container gets. They run as an unprivileged user and
+# need nothing beyond that, so the kernel is told to give them nothing more:
+# no capabilities, and no way to gain privileges through a setuid program.
+# "init" puts a minimal init process in front of tidepool. It reaps the
+# processes of a compile step that was killed at its timeout, which would
+# otherwise stay behind as zombies.
+x-restricted: &restricted
+  init: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+
 services:
   # All coordinator state lives here. The image is pinned by digest; see
   # docker/images.lock.yaml. The password is for a database that is only
@@ -54,6 +65,7 @@ services:
       dockerfile: docker/Dockerfile
       target: coordinator
     image: tidepool-coordinator:dev
+    <<: *restricted
     command: ["coordinator"]
     environment:
       TIDEPOOL_DATABASE_URL: postgres://tidepool:tidepool@postgres:5432/tidepool
@@ -83,6 +95,7 @@ services:
       dockerfile: docker/Dockerfile
       target: worker
     image: tidepool-worker:dev
+    <<: *restricted
     command: ["worker"]
     environment:
       TIDEPOOL_COORDINATOR: http://coordinator:8080
@@ -103,6 +116,7 @@ services:
   cli:
     profiles: ["tools"]
     image: tidepool-coordinator:dev
+    <<: *restricted
     environment:
       TIDEPOOL_COORDINATOR: http://coordinator:8080
     volumes:
@@ -113,6 +127,7 @@ services:
   harness:
     profiles: ["tools"]
     image: tidepool-worker:dev
+    <<: *restricted
     entrypoint: ["tidepool", "harness"]
     volumes:
       - ${TIDEPOOL_SOURCES:-.}/dut:/work/dut:ro
