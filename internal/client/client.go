@@ -164,6 +164,20 @@ func (c *Client) RegressionStatus(ctx context.Context, regressionID int64) (api.
 	return reply, err
 }
 
+// Regressions returns the most recent regressions, newest first.
+func (c *Client) Regressions(ctx context.Context) ([]api.RegressionStatus, error) {
+	var reply api.RegressionList
+	err := c.doJSON(ctx, http.MethodGet, "/api/v1/regressions", nil, &reply)
+	return reply.Regressions, err
+}
+
+// RegressionMetrics returns where the time of a regression went.
+func (c *Client) RegressionMetrics(ctx context.Context, regressionID int64) (api.RegressionMetrics, error) {
+	var reply api.RegressionMetrics
+	err := c.doJSON(ctx, http.MethodGet, fmt.Sprintf("/api/v1/regressions/%d/metrics", regressionID), nil, &reply)
+	return reply, err
+}
+
 // Jobs returns the jobs of a regression in queue order.
 func (c *Client) Jobs(ctx context.Context, regressionID int64) ([]api.Job, error) {
 	var reply api.JobList

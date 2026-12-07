@@ -176,6 +176,26 @@ type Job struct {
 	CacheOutcome string `json:"cache_outcome,omitempty"`
 	AuditOutcome string `json:"audit_outcome,omitempty"`
 	AuditDetail  string `json:"audit_detail,omitempty"`
+
+	// Where the job's time went, in seconds. The first three are 0 until
+	// the job's first run has a result.
+	//
+	// QueueWaitSeconds is from the job being queued to the lease that
+	// produced its first result. If an earlier lease expired, the time lost
+	// to it is included: the job was still waiting to be done.
+	QueueWaitSeconds float64 `json:"queue_wait_seconds"`
+	// CacheLookupSeconds is from that lease to the coordinator's answer
+	// about the cache: the worker hashing its sources and one round trip.
+	CacheLookupSeconds float64 `json:"cache_lookup_seconds"`
+	// SimulationSeconds is the simulator's run time, summed over the job's
+	// runs. It is 0 for a job answered from the cache.
+	SimulationSeconds float64 `json:"simulation_seconds"`
+	// BuildSeconds is the time the job's runs spent compiling a model or
+	// waiting for another worker to compile it.
+	BuildSeconds float64 `json:"build_seconds"`
+	// TurnaroundSeconds is from the job being queued to its verdict; 0
+	// until the job is done.
+	TurnaroundSeconds float64 `json:"turnaround_seconds"`
 }
 
 // Attempt is one lease on a job and, if the worker finished, its result.
@@ -275,6 +295,42 @@ type TestStats struct {
 // TestStatsList wraps the list so the JSON has a named top-level field.
 type TestStatsList struct {
 	Tests []TestStats `json:"tests"`
+}
+
+// Distribution summarizes one timing over the jobs of a regression, in
+// seconds.
+type Distribution struct {
+	Median float64 `json:"median"`
+	P95    float64 `json:"p95"`
+	Max    float64 `json:"max"`
+	Total  float64 `json:"total"`
+}
+
+// RegressionMetrics says where the time of a regression went. Only jobs
+// whose first run has a result are counted.
+type RegressionMetrics struct {
+	RegressionID int64 `json:"regression_id"`
+	Jobs         int   `json:"jobs"`
+	// Workers is the number of distinct workers that produced results.
+	Workers int `json:"workers"`
+
+	// Per job: time in the queue, time for the cache lookup, simulation
+	// time and time from queued to verdict. The simulation distribution
+	// covers only jobs that ran; a job answered from the cache has none.
+	QueueWait   Distribution `json:"queue_wait"`
+	CacheLookup Distribution `json:"cache_lookup"`
+	Simulation  Distribution `json:"simulation"`
+	Turnaround  Distribution `json:"turnaround"`
+
+	// Totals over every run: time spent compiling models, and time spent
+	// waiting for another worker's compile.
+	BuildSecondsTotal     float64 `json:"build_seconds_total"`
+	BuildWaitSecondsTotal float64 `json:"build_wait_seconds_total"`
+}
+
+// RegressionList wraps the list so the JSON has a named top-level field.
+type RegressionList struct {
+	Regressions []RegressionStatus `json:"regressions"`
 }
 
 // LeaseRequest is a worker asking for a job.

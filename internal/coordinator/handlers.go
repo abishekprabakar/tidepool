@@ -137,6 +137,34 @@ func (s *Server) handleSubmit(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, api.SubmitResponse{RegressionID: regressionID, Jobs: spec.JobCount()})
 }
 
+// maxListedRegressions bounds the regression list.
+const maxListedRegressions = 200
+
+// handleListRegressions returns the most recent regressions, newest first.
+func (s *Server) handleListRegressions(w http.ResponseWriter, r *http.Request) {
+	regressions, err := s.store.ListRegressions(r.Context(), maxListedRegressions, s.now())
+	if err != nil {
+		s.writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, api.RegressionList{Regressions: regressions})
+}
+
+// handleRegressionMetrics returns where the time of a regression went:
+// queue wait, cache lookup and simulation time per job.
+func (s *Server) handleRegressionMetrics(w http.ResponseWriter, r *http.Request) {
+	regressionID, ok := pathID(w, r)
+	if !ok {
+		return
+	}
+	metrics, err := s.store.RegressionMetrics(r.Context(), regressionID)
+	if err != nil {
+		s.writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, metrics)
+}
+
 func (s *Server) handleRegressionStatus(w http.ResponseWriter, r *http.Request) {
 	regressionID, ok := pathID(w, r)
 	if !ok {

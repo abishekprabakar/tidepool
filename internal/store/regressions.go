@@ -147,10 +147,21 @@ const jobSelect = `
 	SELECT jobs.id, jobs.regression_id, jobs.test, jobs.seed, jobs.state, jobs.attempts, jobs.runs, jobs.worker_id,
 	       jobs.queued_at, jobs.finished_at, jobs.status, jobs.failure_kind, jobs.failure_message,
 	       jobs.failure_signature,
-	       COALESCE(first_run.cache_outcome, ''), COALESCE(first_run.audit_outcome, ''), COALESCE(first_run.audit_detail, '')
+	       COALESCE(first_run.cache_outcome, ''), COALESCE(first_run.audit_outcome, ''), COALESCE(first_run.audit_detail, ''),
+	       COALESCE(EXTRACT(EPOCH FROM (first_run.leased_at - jobs.queued_at))::double precision, 0),
+	       COALESCE(EXTRACT(EPOCH FROM (first_run.cache_checked_at - first_run.leased_at))::double precision, 0),
+	       COALESCE(totals.simulation_seconds, 0),
+	       COALESCE(totals.build_seconds, 0),
+	       COALESCE(EXTRACT(EPOCH FROM (jobs.finished_at - jobs.queued_at))::double precision, 0)
 	FROM jobs
 	LEFT JOIN attempts AS first_run
 	       ON first_run.job_id = jobs.id AND first_run.outcome = 'completed' AND first_run.run = 1
+	LEFT JOIN LATERAL (
+	       SELECT SUM(wall_seconds) AS simulation_seconds,
+	              SUM(build_seconds + build_wait_seconds) AS build_seconds
+	       FROM attempts
+	       WHERE attempts.job_id = jobs.id AND attempts.outcome = 'completed'
+	) AS totals ON TRUE
 `
 
 // rowScanner is the Scan method shared by *sql.Row and *sql.Rows.
@@ -165,7 +176,9 @@ func scanJob(row rowScanner) (api.Job, error) {
 	err := row.Scan(&job.ID, &job.RegressionID, &job.Test, &seed, &job.State, &job.Attempts, &job.Runs, &job.WorkerID,
 		&job.QueuedAt, &finishedAt, &job.Status, &job.FailureKind, &job.FailureMessage,
 		&job.FailureSignature,
-		&job.CacheOutcome, &job.AuditOutcome, &job.AuditDetail)
+		&job.CacheOutcome, &job.AuditOutcome, &job.AuditDetail,
+		&job.QueueWaitSeconds, &job.CacheLookupSeconds, &job.SimulationSeconds, &job.BuildSeconds,
+		&job.TurnaroundSeconds)
 	if err != nil {
 		return api.Job{}, err
 	}
@@ -183,8 +196,12 @@ func (s *Store) ListJobs(ctx context.Context, regressionID int64) ([]api.Job, er
 	if err != nil {
 		return nil, fmt.Errorf("list jobs: %w", err)
 	}
-	defer rows.Close()
+	return collectJobs(rows)
+}
 
+// collectJobs reads every row of a job query and closes it.
+func collectJobs(rows *sql.Rows) ([]api.Job, error) {
+	defer rows.Close()
 	jobs := []api.Job{}
 	for rows.Next() {
 		job, err := scanJob(rows)

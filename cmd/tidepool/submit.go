@@ -104,6 +104,9 @@ func runSubmit(ctx context.Context, args []string, stdout io.Writer, stderr io.W
 // tests that had flaky jobs, and the audit mismatches. Both need a second
 // request, which is only made if there is something to show.
 func printStatusDetails(ctx context.Context, coordinator *client.Client, status api.RegressionStatus, stdout io.Writer) error {
+	if err := printTimings(ctx, coordinator, status, stdout); err != nil {
+		return err
+	}
 	if err := printFlakyTests(ctx, coordinator, status, stdout); err != nil {
 		return err
 	}
@@ -111,6 +114,34 @@ func printStatusDetails(ctx context.Context, coordinator *client.Client, status 
 		fmt.Fprintf(stdout, "\nfailures grouped by cause: tidepool triage %d\n", status.ID)
 	}
 	return printAuditMismatches(ctx, coordinator, status, stdout)
+}
+
+// printTimings prints where the jobs of a regression spent their time. It
+// prints nothing until a job has a result.
+func printTimings(ctx context.Context, coordinator *client.Client, status api.RegressionStatus, stdout io.Writer) error {
+	metrics, err := coordinator.RegressionMetrics(ctx, status.ID)
+	if err != nil {
+		return err
+	}
+	if metrics.Jobs == 0 {
+		return nil
+	}
+	fmt.Fprintf(stdout, "  time per job    %10s %10s %10s   (%d jobs with a result, %d workers)\n",
+		"median", "95th pct", "longest", metrics.Jobs, metrics.Workers)
+	rows := []struct {
+		label        string
+		distribution api.Distribution
+	}{
+		{"queue wait", metrics.QueueWait},
+		{"cache lookup", metrics.CacheLookup},
+		{"simulation", metrics.Simulation},
+		{"turnaround", metrics.Turnaround},
+	}
+	for _, row := range rows {
+		fmt.Fprintf(stdout, "    %-13s %9.3fs %9.3fs %9.3fs\n",
+			row.label, row.distribution.Median, row.distribution.P95, row.distribution.Max)
+	}
+	return nil
 }
 
 // waitForRegression polls until the regression has finished, printing a line
@@ -378,6 +409,14 @@ func printJobDetail(stdout io.Writer, detail api.JobDetail) {
 
 	if job.FailureSignature != "" {
 		fmt.Fprintf(stdout, "  failure signature %s\n", job.FailureSignature)
+	}
+	if job.Runs > 0 {
+		fmt.Fprintf(stdout, "  time: %.3fs waiting in the queue, %.3fs cache lookup, %.3fs of simulation",
+			job.QueueWaitSeconds, job.CacheLookupSeconds, job.SimulationSeconds)
+		if job.State == api.JobDone {
+			fmt.Fprintf(stdout, ", %.3fs from queued to verdict", job.TurnaroundSeconds)
+		}
+		fmt.Fprintln(stdout)
 	}
 
 	for _, attempt := range detail.Attempts {

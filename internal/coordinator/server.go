@@ -126,11 +126,14 @@ func (s *Server) SetRandom(random func() float64) {
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", s.handleHealth)
+	mux.HandleFunc("GET /metrics", s.handlePrometheus)
 	mux.HandleFunc("GET /api/v1/info", s.handleInfo)
 
 	// For people and the CLI.
 	mux.HandleFunc("POST /api/v1/regressions", s.handleSubmit)
+	mux.HandleFunc("GET /api/v1/regressions", s.handleListRegressions)
 	mux.HandleFunc("GET /api/v1/regressions/{id}", s.handleRegressionStatus)
+	mux.HandleFunc("GET /api/v1/regressions/{id}/metrics", s.handleRegressionMetrics)
 	mux.HandleFunc("GET /api/v1/regressions/{id}/jobs", s.handleListJobs)
 	mux.HandleFunc("GET /api/v1/regressions/{id}/attempts", s.handleListAttempts)
 	mux.HandleFunc("GET /api/v1/regressions/{id}/failures", s.handleFailureGroups)
