@@ -54,6 +54,57 @@ func TestFormatRatio(t *testing.T) {
 	}
 }
 
+// A share that is not nothing must not be printed as nothing, and a share
+// that is not everything must not be printed as everything.
+func TestFormatPercentNeverRoundsToNothingOrEverything(t *testing.T) {
+	cases := []struct {
+		share float64
+		want  string
+	}{
+		{0, "0.0%"},
+		{0.0001, "<0.1%"}, // one flaky run in ten thousand
+		{0.0005, "0.1%"},
+		{0.333, "33.3%"},
+		{0.9994, "99.9%"},
+		{0.9999, ">99.9%"}, // one miss in ten thousand
+		{1, "100.0%"},
+	}
+	for _, c := range cases {
+		if got := formatPercent(c.share); got != c.want {
+			t.Errorf("formatPercent(%v) = %q, want %q", c.share, got, c.want)
+		}
+	}
+}
+
+// The figures that say "nothing" are dimmed on the pages. Every way a zero
+// is written has to be recognised, and nothing else.
+func TestIsQuiet(t *testing.T) {
+	quiet := []string{
+		formatCount(0),
+		formatPercent(0),
+		formatRatio(0, 5),
+		formatRatio(0, 0), // the dash for "nothing to take a share of"
+		formatDuration(0),
+	}
+	for _, text := range quiet {
+		if !isQuiet(text) {
+			t.Errorf("isQuiet(%q) = false, want true", text)
+		}
+	}
+	loud := []string{
+		formatCount(1), formatCount(10), formatCount(1000),
+		formatPercent(0.0001), formatPercent(1),
+		formatDuration(0.0004), // "0 ms": too short to print, but not nothing
+		formatDuration(1),
+		"off", "miss", "",
+	}
+	for _, text := range loud {
+		if isQuiet(text) {
+			t.Errorf("isQuiet(%q) = true, want false", text)
+		}
+	}
+}
+
 func TestFormatAgo(t *testing.T) {
 	now := time.Date(2026, 1, 10, 12, 0, 0, 0, time.UTC)
 	cases := []struct {

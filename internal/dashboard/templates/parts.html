@@ -24,17 +24,30 @@
 {{- range .}}{{if .Count}}<rect class="seg seg-{{.Kind}}" x="{{printf "%.3f" .Start}}%" y="0" width="{{printf "%.3f" .Width}}%" height="100%"><title>{{.Label}}: {{count .Count}}</title></rect>{{end}}{{end -}}
 </svg>{{end}}
 
-{{/* tiles: a row of figures, each with a label and a line of detail. */}}
+{{/* tiles: a row of figures, each with a label and a line of detail. A
+     value that says "nothing" is dimmed; see "figure" below. */}}
 {{define "tiles"}}<dl class="tiles">
 {{- range .}}
   <div class="tile{{if .Alert}} tile-alert{{end}}">
     <dt>{{.Label}}</dt>
-    <dd class="tile-value">{{.Value}}</dd>
+    <dd class="tile-value{{if quiet .Value}} dim{{end}}">{{.Value}}</dd>
     {{if .Detail}}<dd class="tile-detail">{{.Detail}}</dd>{{end}}
   </div>
 {{- end}}
 </dl>{{end}}
 
-{{/* zero: a count, dimmed when it is zero so that the non-zero ones in a
-     column stand out. */}}
-{{define "zero"}}{{if .}}{{count .}}{{else}}<span class="dim">0</span>{{end}}{{end}}
+{{/* figure: a figure that is already text (a count, a percentage, a
+     duration), dimmed when it says "nothing": a zero, or the dash that
+     stands for a value that does not exist. Every figure in a table or a
+     legend goes through this, so that all the zeros on a page look the
+     same. */}}
+{{define "figure"}}{{if quiet .}}<span class="dim">{{.}}</span>{{else}}{{.}}{{end}}{{end}}
+
+{{/* zero: a count, as a figure. */}}
+{{define "zero"}}{{template "figure" (count .)}}{{end}}
+
+{{/* failed and flaky: a count of failed or flaky jobs. Above zero it is
+     tinted, red for failed and amber for flaky; at zero it is dimmed like
+     any other zero. */}}
+{{define "failed"}}{{if .}}<span class="figure-fail">{{count .}}</span>{{else}}<span class="dim">0</span>{{end}}{{end}}
+{{define "flaky"}}{{if .}}<span class="figure-flaky">{{count .}}</span>{{else}}<span class="dim">0</span>{{end}}{{end}}

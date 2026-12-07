@@ -66,6 +66,7 @@ func New(jobStore *store.Store, logs *logstore.Store, logger *slog.Logger, now f
 		"count64":  func(count uint64) string { return formatCount(int(count)) },
 		"duration": formatDuration,
 		"percent":  formatPercent,
+		"quiet":    isQuiet,
 		"time":     formatTime,
 		// The clock is read through the dashboard, so that a test which
 		// replaces it also changes what "ago" says.
@@ -396,6 +397,9 @@ type groupRow struct {
 
 // tab is one filter of the job list.
 type tab struct {
+	// Kind is what the tab selects: "fail", "flaky", "error", "pass",
+	// "running", "queued", or empty for every job.
+	Kind  string
 	Label string
 	Count int
 	// ShowCount is false while the list is limited to one failure
@@ -645,6 +649,7 @@ func jobTabs(base string, status api.RegressionStatus, show string, signature st
 	tabs := make([]tab, 0, len(jobFilters))
 	for _, candidate := range jobFilters {
 		tabs = append(tabs, tab{
+			Kind:      candidate.value,
 			Label:     candidate.label,
 			Count:     counts[candidate.value],
 			ShowCount: signature == "",

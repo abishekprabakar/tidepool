@@ -50,9 +50,32 @@ func formatDuration(seconds float64) string {
 	return fmt.Sprintf("%dh %02dm", wholeMinutes/60, wholeMinutes%60)
 }
 
-// formatPercent writes a share between 0 and 1 as a percentage.
+// formatPercent writes a share between 0 and 1 as a percentage with one
+// decimal place. A share that is not nothing is never written "0.0%", and a
+// share that is not everything is never written "100.0%": one flaky run in
+// ten thousand is "<0.1%".
 func formatPercent(share float64) string {
-	return fmt.Sprintf("%.1f%%", 100*share)
+	text := fmt.Sprintf("%.1f%%", 100*share)
+	if share > 0 && text == "0.0%" {
+		return "<0.1%"
+	}
+	if share < 1 && text == "100.0%" {
+		return ">99.9%"
+	}
+	return text
+}
+
+// isQuiet reports whether a formatted figure says "nothing": a zero count,
+// a zero percentage, a zero duration, or the dash that stands for a value
+// that does not exist. The pages print such figures dimmed, so that the
+// figures that do say something stand out, and all of them go through this
+// one function so that every zero on a page looks the same.
+func isQuiet(text string) bool {
+	switch text {
+	case "0", "0.0%", "0 s", "–":
+		return true
+	}
+	return false
 }
 
 // formatRatio writes part/whole as a percentage, or a dash if there is no

@@ -24,7 +24,7 @@
       <th class="num">#</th>
       <th>Name</th>
       <th>State</th>
-      <th class="col-progress">Progress</th>
+      <th colspan="2">Progress</th>
       <th class="num">Failed</th>
       <th class="num">Flaky</th>
       <th class="num">Errors</th>
@@ -37,15 +37,16 @@
   {{range .Regressions}}
     <tr>
       <td class="num mono"><a href="/regressions/{{.Status.ID}}">{{.Status.ID}}</a></td>
-      <td><a class="primary-link" href="/regressions/{{.Status.ID}}">{{.Status.Name}}</a><span class="tag">{{.Status.Priority}}</span></td>
+      <td class="nowrap"><a class="primary-link" href="/regressions/{{.Status.ID}}">{{.Status.Name}}</a><span class="tag">{{.Status.Priority}}</span></td>
       <td>{{template "status" (outcome .Status)}}</td>
-      <td class="col-progress"><div class="progress-cell">{{template "bar" .Bar}}<span class="bar-caption">{{count .Status.Done}} of {{count .Status.Jobs}}</span></div></td>
-      <td class="num">{{template "zero" .Status.Failed}}</td>
-      <td class="num">{{template "zero" .Status.Flaky}}</td>
+      <td class="col-bar">{{template "bar" .Bar}}</td>
+      <td class="bar-caption">{{count .Status.Done}} of {{count .Status.Jobs}}</td>
+      <td class="num">{{template "failed" .Status.Failed}}</td>
+      <td class="num">{{template "flaky" .Status.Flaky}}</td>
       <td class="num">{{template "zero" .Status.Errors}}</td>
-      <td class="num">{{.HitRate}}</td>
-      <td class="num">{{duration .Status.ElapsedSeconds}}</td>
-      <td class="muted" title="{{time .Status.SubmittedAt}}">{{ago .Status.SubmittedAt}}</td>
+      <td class="num">{{template "figure" .HitRate}}</td>
+      <td class="num">{{template "figure" (duration .Status.ElapsedSeconds)}}</td>
+      <td class="muted nowrap" title="{{time .Status.SubmittedAt}}">{{ago .Status.SubmittedAt}}</td>
     </tr>
   {{end}}
   </tbody>

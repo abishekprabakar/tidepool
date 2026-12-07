@@ -77,8 +77,10 @@ dashboard on http://localhost:8080 itself.
 
 ## The dashboard
 
-http://localhost:8080 shows the regressions; a regression's page refreshes
-itself while the regression runs.
+http://localhost:8080 lists the regressions, newest first. The list and a
+regression's page refresh themselves while a regression runs.
+
+![The list of regressions: state, progress, failed and flaky counts, cache hit rate and time](docs/images/dashboard-index.png)
 
 ![A regression's page: progress, verdict counts, cache hit rate, retries, timings and failures grouped by cause](docs/images/dashboard-regression.png)
 
@@ -96,7 +98,9 @@ marked:
 
 ![A job's page: a flaky job with one failing and one passing run, its quarantined cache entry and the log of the failing run](docs/images/dashboard-job.png)
 
-Both pictures are of `examples/faults.yaml`, which turns fault injection on.
+The last two pictures are of `examples/faults.yaml`, which turns fault
+injection on. A count of failed jobs above zero is red, a count of flaky jobs
+amber, and every zero is dimmed.
 `/tests` shows each test's results and flakiness rate over all regressions.
 
 The pages are rendered by the coordinator with Go's `html/template`. There is

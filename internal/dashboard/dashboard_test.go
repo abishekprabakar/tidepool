@@ -229,9 +229,56 @@ func TestIndexListsRegressionsWithTheirCounts(t *testing.T) {
 		`href="/regressions/`+itoa(regressionID)+`"`,
 		"nightly soc",
 		"<span>running</span>", // one job is leased and one queued
-		"3 of 5",               // jobs done
 		`data-live-url="/?fragment=1"`,
+		// The bar has a column to itself and the count of done jobs stands
+		// in the next one, right after it.
+		`<th colspan="2">Progress</th>`,
+		`</svg></td> <td class="bar-caption">3 of 5</td>`,
 	)
+}
+
+// A count of failed jobs above zero is tinted red and a count of flaky jobs
+// amber. Every zero is dimmed in the same way, whatever it counts: a count,
+// a percentage, or a figure in a tile.
+func TestFailuresAreTintedAndZerosAreDimmed(t *testing.T) {
+	s := newSite(t)
+	regressionID := seedRegression(t, s, "nightly soc")
+
+	// The list of regressions: one failed, one flaky, no errors, and no job
+	// was answered from the cache.
+	index := s.page(t, "/")
+	requireContains(t, index,
+		`<td class="num"><span class="figure-fail">1</span></td>`,
+		`<td class="num"><span class="figure-flaky">1</span></td>`,
+		`<td class="num"><span class="dim">0</span></td>`,
+		`<td class="num"><span class="dim">0.0%</span></td>`,
+	)
+	requireAbsent(t, index, `<td class="num">0</td>`, `<td class="num">0.0%</td>`)
+
+	// The regression's page: the legend, the tiles and the table of tests.
+	page := s.page(t, "/regressions/"+itoa(regressionID))
+	requireContains(t, page,
+		`<span class="legend-count"><span class="figure-fail">1</span></span>`,
+		`<span class="legend-count"><span class="figure-flaky">1</span></span>`,
+		`<dd class="tile-value dim">0.0%</dd>`,
+		`<dd class="tile-value dim">0</dd>`,
+		// rand_alu: three runs with a verdict, one passed, one failed, one
+		// flaky, no errors, no cache hits.
+		`<td class="num">3</td> <td class="num">1</td>`+
+			` <td class="num"><span class="figure-fail">1</span></td>`+
+			` <td class="num"><span class="figure-flaky">1</span></td>`+
+			` <td class="num">33.3%</td>`+
+			` <td class="num"><span class="dim">0</span></td>`+
+			` <td class="num"><span class="dim">0</span></td>`,
+	)
+	requireAbsent(t, page, `<td class="num">0</td>`, `<dd class="tile-value">0</dd>`, `<dd class="tile-value">0.0%</dd>`)
+
+	// A regression in which nothing failed has no tint anywhere.
+	clean := newSite(t)
+	cleanID := seedPassingRegression(t, clean)
+	for _, path := range []string{"/", "/regressions/" + itoa(cleanID), "/tests"} {
+		requireAbsent(t, clean.page(t, path), "figure-fail", "figure-flaky")
+	}
 }
 
 func TestRegressionPageShowsProgressCountsAndCacheRate(t *testing.T) {
@@ -242,13 +289,13 @@ func TestRegressionPageShowsProgressCountsAndCacheRate(t *testing.T) {
 	requireContains(t, body,
 		// The legend of the progress bar: one job in each place.
 		`<span class="legend-label">Passed</span><span class="legend-count">1</span>`,
-		`<span class="legend-label">Flaky</span><span class="legend-count">1</span>`,
-		`<span class="legend-label">Failed</span><span class="legend-count">1</span>`,
-		`<span class="legend-label">Errors</span><span class="legend-count">0</span>`,
+		`<span class="legend-label">Flaky</span><span class="legend-count"><span class="figure-flaky">1</span></span>`,
+		`<span class="legend-label">Failed</span><span class="legend-count"><span class="figure-fail">1</span></span>`,
+		`<span class="legend-label">Errors</span><span class="legend-count"><span class="dim">0</span></span>`,
 		`<span class="legend-label">Running</span><span class="legend-count">1</span>`,
 		`<span class="legend-label">Queued</span><span class="legend-count">1</span>`,
 		// Three jobs asked the cache and none was answered from it.
-		`<dt>Cache hit rate</dt> <dd class="tile-value">0.0%</dd> <dd class="tile-detail">0 hits, 3 misses</dd>`,
+		`<dt>Cache hit rate</dt> <dd class="tile-value dim">0.0%</dd> <dd class="tile-detail">0 hits, 3 misses</dd>`,
 		`<dt>Jobs done</dt> <dd class="tile-value">3</dd> <dd class="tile-detail">of 5</dd>`,
 		// The page refreshes itself while the regression runs.
 		`data-live-url="/regressions/`+itoa(regressionID)+`?fragment=1"`,
@@ -267,7 +314,7 @@ func TestRegressionPageShowsRetries(t *testing.T) {
 		`<dt>Build retries</dt> <dd class="tile-value">2</dd>`,
 		// Seed 2 was run again twice and seed 3 once.
 		`<dt>Reruns</dt> <dd class="tile-value">3</dd>`,
-		`<dt>Expired leases</dt> <dd class="tile-value">0</dd>`,
+		`<dt>Expired leases</dt> <dd class="tile-value dim">0</dd>`,
 		`<dt>Cache audit</dt> <dd class="tile-value">off</dd>`,
 	)
 }
@@ -318,7 +365,12 @@ func TestJobListCanBeFiltered(t *testing.T) {
 
 	// The tabs carry the regression's counts. While the list is limited to
 	// a signature those counts would not match it, so they are left out.
-	requireContains(t, all, `Failed<span class="tab-count">1</span>`, `All<span class="tab-count">5</span>`)
+	requireContains(t, all,
+		`All<span class="tab-count">5</span>`,
+		`Failed<span class="tab-count"><span class="figure-fail">1</span></span>`,
+		`Flaky<span class="tab-count"><span class="figure-flaky">1</span></span>`,
+		`Errors<span class="tab-count"><span class="dim">0</span></span>`,
+	)
 	requireAbsent(t, bySignature, "tab-count")
 
 	// A filter that is not known shows everything under the "All" tab, and
@@ -346,9 +398,9 @@ func TestTimingsAreDashesUntilThereIsSomethingToTime(t *testing.T) {
 	}
 	body := s.page(t, "/regressions/"+itoa(regressionID))
 	requireContains(t, body,
-		`<dt>Queue wait, median</dt> <dd class="tile-value">–</dd> <dd class="tile-detail">no job has finished yet</dd>`,
-		`<dt>Simulation, median</dt> <dd class="tile-value">–</dd> <dd class="tile-detail">no job has run yet</dd>`,
-		`<dt>Cache hit rate</dt> <dd class="tile-value">–</dd> <dd class="tile-detail">no job has asked yet</dd>`,
+		`<dt>Queue wait, median</dt> <dd class="tile-value dim">–</dd> <dd class="tile-detail">no job has finished yet</dd>`,
+		`<dt>Simulation, median</dt> <dd class="tile-value dim">–</dd> <dd class="tile-detail">no job has run yet</dd>`,
+		`<dt>Cache hit rate</dt> <dd class="tile-value dim">–</dd> <dd class="tile-detail">no job has asked yet</dd>`,
 	)
 	requireAbsent(t, body, `<td class="num">0 s</td>`)
 }
@@ -454,9 +506,9 @@ func TestJobPageOfAJobThatHasNotRun(t *testing.T) {
 	body := s.page(t, "/jobs/"+itoa(queued.ID))
 	requireContains(t, body, "<span>queued</span>", "No worker has taken this job yet.", "This run has no log yet.",
 		// Times that do not exist yet are dashes, not zeros.
-		`<dt>Queue wait</dt> <dd class="tile-value">–</dd>`,
-		`<dt>Simulation</dt> <dd class="tile-value">–</dd>`,
-		`<dt>Turnaround</dt> <dd class="tile-value">–</dd>`,
+		`<dt>Queue wait</dt> <dd class="tile-value dim">–</dd>`,
+		`<dt>Simulation</dt> <dd class="tile-value dim">–</dd>`,
+		`<dt>Turnaround</dt> <dd class="tile-value dim">–</dd>`,
 	)
 
 	// A job that is running has no times either: its queue wait is measured
@@ -464,14 +516,14 @@ func TestJobPageOfAJobThatHasNotRun(t *testing.T) {
 	leased := jobWithSeed(t, s, regressionID, 4)
 	requireContains(t, s.page(t, "/jobs/"+itoa(leased.ID)), "<span>running</span>",
 		`<dd class="tile-detail">1 lease</dd>`,
-		`<dt>Queue wait</dt> <dd class="tile-value">–</dd>`, "known when the first run has a result",
-		`<dt>Simulation</dt> <dd class="tile-value">–</dd>`,
-		`<dt>Turnaround</dt> <dd class="tile-value">–</dd>`,
+		`<dt>Queue wait</dt> <dd class="tile-value dim">–</dd>`, "known when the first run has a result",
+		`<dt>Simulation</dt> <dd class="tile-value dim">–</dd>`,
+		`<dt>Turnaround</dt> <dd class="tile-value dim">–</dd>`,
 	)
 
 	// A job with a result has all three.
 	passed := jobWithSeed(t, s, regressionID, 1)
-	requireAbsent(t, s.page(t, "/jobs/"+itoa(passed.ID)), `<dd class="tile-value">–</dd>`)
+	requireAbsent(t, s.page(t, "/jobs/"+itoa(passed.ID)), `<dd class="tile-value dim">–</dd>`)
 }
 
 func TestBuildRetriesAreShownPerRun(t *testing.T) {
@@ -549,8 +601,11 @@ func TestPagesRefuseWrites(t *testing.T) {
 	}
 }
 
-func TestFinishedRegressionStopsRefreshing(t *testing.T) {
-	s := newSite(t)
+// seedPassingRegression stores a regression of one job that passed and
+// returns its id. The job was queued at the start, leased after one second
+// and finished after three.
+func seedPassingRegression(t *testing.T, s *site) int64 {
+	t.Helper()
 	ctx := context.Background()
 	spec := &api.RegressionSpec{
 		Name:     "one job",
@@ -581,6 +636,12 @@ func TestFinishedRegressionStopsRefreshing(t *testing.T) {
 	if _, err := s.store.CompleteJob(ctx, lease.JobID, lease.Token, result, logHash, after(3)); err != nil {
 		t.Fatal(err)
 	}
+	return regressionID
+}
+
+func TestFinishedRegressionStopsRefreshing(t *testing.T) {
+	s := newSite(t)
+	regressionID := seedPassingRegression(t, s)
 
 	body := s.page(t, "/regressions/"+itoa(regressionID))
 	requireContains(t, body, "<span>pass</span>", "data-finished", `<dt>Duration</dt> <dd class="tile-value">3.00 s</dd>`)

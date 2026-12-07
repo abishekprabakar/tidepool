@@ -28,13 +28,13 @@
   {{range .Tests}}
     <tr>
       <td class="mono">{{.Test}}</td>
-      <td class="num">{{count .Runs}}</td>
-      <td class="num">{{count .Passed}}</td>
-      <td class="num">{{template "zero" .Failed}}</td>
-      <td class="num">{{template "zero" .Flaky}}</td>
-      <td class="num">{{if .Flaky}}{{percent .FlakyRate}}{{else}}<span class="dim">{{percent .FlakyRate}}</span>{{end}}</td>
+      <td class="num">{{template "zero" .Runs}}</td>
+      <td class="num">{{template "zero" .Passed}}</td>
+      <td class="num">{{template "failed" .Failed}}</td>
+      <td class="num">{{template "flaky" .Flaky}}</td>
+      <td class="num">{{template "figure" (percent .FlakyRate)}}</td>
       <td class="num">{{template "zero" .Errors}}</td>
-      <td class="num">{{count .CacheHits}}</td>
+      <td class="num">{{template "zero" .CacheHits}}</td>
     </tr>
   {{end}}
   </tbody>

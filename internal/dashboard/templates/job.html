@@ -54,9 +54,9 @@
         <td class="mono muted" title="{{.WorkerID}}">{{short .WorkerID}}</td>
         <td>{{template "status" (attemptKind .Attempt)}}</td>
         {{if .Result}}
-        <td class="num">{{count64 .Result.Cycles}}</td>
-        <td class="num">{{duration .Result.WallSeconds}}</td>
-        <td class="num">{{if .Result.ModelReused}}<span class="dim">–</span>{{else}}{{duration .Result.BuildSeconds}}{{end}}</td>
+        <td class="num">{{template "figure" (count64 .Result.Cycles)}}</td>
+        <td class="num">{{template "figure" (duration .Result.WallSeconds)}}</td>
+        <td class="num">{{if .Result.ModelReused}}<span class="dim">–</span>{{else}}{{template "figure" (duration .Result.BuildSeconds)}}{{end}}</td>
         <td class="num">{{template "zero" .Result.BuildRetries}}</td>
         {{else}}
         <td class="num dim">–</td><td class="num dim">–</td><td class="num dim">–</td><td class="num dim">–</td>

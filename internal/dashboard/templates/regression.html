@@ -23,7 +23,11 @@
   {{template "bar" .Bar}}
   <ul class="legend">
   {{range .Bar}}
-    <li>{{template "icon" .Kind}}<span class="legend-label">{{.Label}}</span><span class="legend-count">{{count .Count}}</span></li>
+    <li>{{template "icon" .Kind}}<span class="legend-label">{{.Label}}</span><span class="legend-count">
+      {{- if eq .Kind "fail"}}{{template "failed" .Count}}
+      {{- else if eq .Kind "flaky"}}{{template "flaky" .Count}}
+      {{- else}}{{template "zero" .Count}}{{end -}}
+    </span></li>
   {{end}}
   </ul>
 </section>
@@ -53,10 +57,10 @@
       <tr>
         <td>{{.Label}}<span class="cell-note">{{.Note}}</span></td>
         {{if .Measured}}
-        <td class="num">{{duration .Median}}</td>
-        <td class="num">{{duration .P95}}</td>
-        <td class="num">{{duration .Max}}</td>
-        <td class="num">{{duration .Total}}</td>
+        <td class="num">{{template "figure" (duration .Median)}}</td>
+        <td class="num">{{template "figure" (duration .P95)}}</td>
+        <td class="num">{{template "figure" (duration .Max)}}</td>
+        <td class="num">{{template "figure" (duration .Total)}}</td>
         {{else}}
         <td class="num dim">–</td><td class="num dim">–</td><td class="num dim">–</td><td class="num dim">–</td>
         {{end}}
@@ -132,13 +136,13 @@
     {{range .Tests}}
       <tr>
         <td class="mono">{{.Test}}</td>
-        <td class="num">{{count .Runs}}</td>
-        <td class="num">{{count .Passed}}</td>
-        <td class="num">{{template "zero" .Failed}}</td>
-        <td class="num">{{template "zero" .Flaky}}</td>
-        <td class="num">{{if .Flaky}}{{percent .FlakyRate}}{{else}}<span class="dim">{{percent .FlakyRate}}</span>{{end}}</td>
+        <td class="num">{{template "zero" .Runs}}</td>
+        <td class="num">{{template "zero" .Passed}}</td>
+        <td class="num">{{template "failed" .Failed}}</td>
+        <td class="num">{{template "flaky" .Flaky}}</td>
+        <td class="num">{{template "figure" (percent .FlakyRate)}}</td>
         <td class="num">{{template "zero" .Errors}}</td>
-        <td class="num">{{count .CacheHits}}</td>
+        <td class="num">{{template "zero" .CacheHits}}</td>
       </tr>
     {{end}}
     </tbody>
@@ -151,7 +155,11 @@
   <h2 id="jobs">Jobs</h2>
   <nav class="tabs" aria-label="Filter jobs">
   {{range .Tabs}}
-    <a href="{{.URL}}"{{if .Active}} aria-current="true"{{end}}>{{.Label}}{{if .ShowCount}}<span class="tab-count">{{count .Count}}</span>{{end}}</a>
+    <a href="{{.URL}}"{{if .Active}} aria-current="true"{{end}}>{{.Label}}{{if .ShowCount}}<span class="tab-count">
+      {{- if eq .Kind "fail"}}{{template "failed" .Count}}
+      {{- else if eq .Kind "flaky"}}{{template "flaky" .Count}}
+      {{- else}}{{template "zero" .Count}}{{end -}}
+    </span>{{end}}</a>
   {{end}}
   </nav>
   {{if .Signature}}

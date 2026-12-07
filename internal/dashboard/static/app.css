@@ -1,9 +1,13 @@
 /* tidepool dashboard.
  *
  * One stylesheet, no framework. Colours are named by the job they do and
- * defined once for light and once for dark. Status colours are only ever
- * used for small marks (an icon, a bar segment), always next to a word that
- * says the same thing; text stays in the ink colours.
+ * defined once for light and once for dark. Status colours are used for
+ * small marks (an icon, a bar segment), always next to a word that says the
+ * same thing. Text stays in the ink colours, with two exceptions: a count of
+ * failed jobs above zero is red and a count of flaky jobs above zero is
+ * amber. Those two have text colours of their own, dark enough to read, and
+ * each stands under a heading or beside a label that names it, because a
+ * dark red and a dark amber are hard to tell apart for many readers.
  */
 
 :root {
@@ -25,6 +29,8 @@
   --serious: #ec835a;
   --critical: #d03b3b;
   --critical-wash: rgba(208, 59, 59, 0.08);
+  --critical-text: #c53030;
+  --warning-text: #8a6a00;
 
   --sans: system-ui, -apple-system, "Segoe UI", sans-serif;
   --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace;
@@ -46,6 +52,8 @@
 
     --accent: #3987e5;
     --critical-wash: rgba(208, 59, 59, 0.16);
+    --critical-text: #f2736b;
+    --warning-text: #fab219;
   }
 }
 
@@ -98,9 +106,22 @@ main.wrap {
   color: var(--ink-muted);
 }
 
+/* A figure that says "nothing": a zero, or the dash that stands for a value
+   that does not exist. It steps back so that the other figures stand out. */
 .dim {
   color: var(--ink-muted);
   opacity: 0.7;
+}
+
+/* Failed and flaky counts above zero. */
+.figure-fail {
+  color: var(--critical-text);
+  font-weight: 600;
+}
+
+.figure-flaky {
+  color: var(--warning-text);
+  font-weight: 600;
 }
 
 .nowrap {
@@ -388,6 +409,11 @@ h2 {
   font-variant-numeric: tabular-nums;
 }
 
+.legend-count .dim,
+.tile-value.dim {
+  font-weight: 450;
+}
+
 /* ---------------------------------------------------------------- tiles */
 
 /* A row of figures. Each tile draws a hairline on its right and below it;
@@ -500,29 +526,25 @@ h2 {
   font-size: 12.5px;
 }
 
-.col-progress {
-  width: 280px;
+/* Progress in a table row: the bar takes the room the table has to spare,
+   and the count has a column of its own right after it. The count's column
+   is as wide as the longest count, so the bars of all rows end at the same
+   place and each count starts where its bar ends. */
+.table .col-bar {
+  width: 30%;
+  padding-right: 10px;
 }
 
-.progress-cell {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-}
-
-.progress-cell .bar {
-  flex: 1;
-  min-width: 90px;
+.col-bar .bar {
+  min-width: 140px;
   height: 8px;
 }
 
-.bar-caption {
-  flex: none;
-  min-width: 92px;
+.table .bar-caption {
+  padding-left: 0;
   color: var(--ink-secondary);
   font-size: 12.5px;
   font-variant-numeric: tabular-nums;
-  text-align: right;
   white-space: nowrap;
 }
 
@@ -614,6 +636,11 @@ code {
   font-size: 12px;
   font-variant-numeric: tabular-nums;
   font-weight: 400;
+}
+
+.tab-count .figure-fail,
+.tab-count .figure-flaky {
+  font-weight: 550;
 }
 
 .filter-note {
