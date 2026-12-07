@@ -222,12 +222,38 @@ func jobFacts(job api.Job) []tile {
 	case api.CacheBypass:
 		cache.Detail = "the regression does not use the cache"
 	}
+	// A time that does not exist yet is shown as a dash, not as zero. The
+	// queue wait is measured to the lease that produced the first result, so
+	// it is not known while that run is still going.
+	queueWait := tile{Label: "Queue wait", Value: "–", Detail: "no worker has taken the job yet"}
+	if job.Runs > 0 {
+		queueWait.Value = formatDuration(job.QueueWaitSeconds)
+		queueWait.Detail = "until the first run started"
+	} else if job.Attempts > 0 {
+		queueWait.Detail = "known when the first run has a result"
+	}
+	simulation := tile{Label: "Simulation", Value: "–", Detail: "no run has finished"}
+	if job.SimulationSeconds > 0 {
+		simulation.Value = formatDuration(job.SimulationSeconds)
+		simulation.Detail = "summed over the runs"
+	} else if job.State == api.JobDone && job.CacheOutcome == api.CacheHit {
+		simulation.Detail = "nothing ran; the result came from the cache"
+	}
+	turnaround := tile{Label: "Turnaround", Value: "–", Detail: "no verdict yet"}
+	if job.State == api.JobDone {
+		turnaround.Value = formatDuration(job.TurnaroundSeconds)
+		turnaround.Detail = "from queued to verdict"
+	}
+	leases := formatCount(job.Attempts) + " leases"
+	if job.Attempts == 1 {
+		leases = "1 lease"
+	}
 	facts := []tile{
-		{Label: "Runs", Value: formatCount(job.Runs), Detail: fmt.Sprintf("%s leases", formatCount(job.Attempts))},
-		{Label: "Queue wait", Value: formatDuration(job.QueueWaitSeconds), Detail: "from queued to the first lease"},
+		{Label: "Runs", Value: formatCount(job.Runs), Detail: leases},
+		queueWait,
 		cache,
-		{Label: "Simulation", Value: formatDuration(job.SimulationSeconds), Detail: "summed over the runs"},
-		{Label: "Turnaround", Value: formatDuration(job.TurnaroundSeconds), Detail: "from queued to verdict"},
+		simulation,
+		turnaround,
 	}
 	if job.AuditOutcome != "" {
 		facts = append(facts, tile{

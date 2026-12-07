@@ -316,10 +316,41 @@ func TestJobListCanBeFiltered(t *testing.T) {
 	requireContains(t, bySignature, jobLink(failed), jobLink(flaky), "1–2 of 2")
 	requireAbsent(t, bySignature, jobLink(passed))
 
-	// A filter that is not known shows everything, and an offset past the
-	// end shows an empty list, not an error.
-	requireContains(t, s.page(t, base+"?show=nonsense"), "1–5 of 5")
+	// The tabs carry the regression's counts. While the list is limited to
+	// a signature those counts would not match it, so they are left out.
+	requireContains(t, all, `Failed<span class="tab-count">1</span>`, `All<span class="tab-count">5</span>`)
+	requireAbsent(t, bySignature, "tab-count")
+
+	// A filter that is not known shows everything under the "All" tab, and
+	// an offset past the end shows an empty list, not an error.
+	unknown := s.page(t, base+"?show=nonsense")
+	requireContains(t, unknown, "1–5 of 5", `aria-current="true">All<`)
 	requireContains(t, s.page(t, base+"?offset=500"), "No jobs here.")
+}
+
+// Before a job has finished there is nothing to time, and the page shows a
+// dash where a zero would be a claim. The same goes for simulation time when
+// every job came from the cache.
+func TestTimingsAreDashesUntilThereIsSomethingToTime(t *testing.T) {
+	s := newSite(t)
+	ctx := context.Background()
+	spec := &api.RegressionSpec{
+		Name:     "not started",
+		Priority: api.PriorityNightly,
+		Tests:    []string{"rand_alu"},
+		Seeds:    api.SeedRange{First: 1, Count: 2},
+	}
+	regressionID, err := s.store.CreateRegression(ctx, spec, store.SubmitOptions{}, startTime)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := s.page(t, "/regressions/"+itoa(regressionID))
+	requireContains(t, body,
+		`<dt>Queue wait, median</dt> <dd class="tile-value">–</dd> <dd class="tile-detail">no job has finished yet</dd>`,
+		`<dt>Simulation, median</dt> <dd class="tile-value">–</dd> <dd class="tile-detail">no job has run yet</dd>`,
+		`<dt>Cache hit rate</dt> <dd class="tile-value">–</dd> <dd class="tile-detail">no job has asked yet</dd>`,
+	)
+	requireAbsent(t, body, `<td class="num">0 s</td>`)
 }
 
 func jobLink(job api.Job) string {
@@ -381,8 +412,10 @@ func TestLogContentIsEscaped(t *testing.T) {
 	// And if something did slip through, the policy tells the browser to
 	// run nothing that is not one of the dashboard's own files.
 	policy := headers.Get("Content-Security-Policy")
-	if !strings.Contains(policy, "default-src 'self'") {
-		t.Errorf("Content-Security-Policy = %q", policy)
+	for _, want := range []string{"default-src 'self'", "form-action 'none'", "frame-ancestors 'none'"} {
+		if !strings.Contains(policy, want) {
+			t.Errorf("Content-Security-Policy = %q, want it to contain %q", policy, want)
+		}
 	}
 	if got := headers.Get("X-Content-Type-Options"); got != "nosniff" {
 		t.Errorf("X-Content-Type-Options = %q", got)
@@ -419,10 +452,26 @@ func TestJobPageOfAJobThatHasNotRun(t *testing.T) {
 	regressionID := seedRegression(t, s, "nightly soc")
 	queued := jobWithSeed(t, s, regressionID, 5)
 	body := s.page(t, "/jobs/"+itoa(queued.ID))
-	requireContains(t, body, "<span>queued</span>", "No worker has taken this job yet.", "This run has no log yet.")
+	requireContains(t, body, "<span>queued</span>", "No worker has taken this job yet.", "This run has no log yet.",
+		// Times that do not exist yet are dashes, not zeros.
+		`<dt>Queue wait</dt> <dd class="tile-value">–</dd>`,
+		`<dt>Simulation</dt> <dd class="tile-value">–</dd>`,
+		`<dt>Turnaround</dt> <dd class="tile-value">–</dd>`,
+	)
 
+	// A job that is running has no times either: its queue wait is measured
+	// to the lease that produces the first result, and there is none yet.
 	leased := jobWithSeed(t, s, regressionID, 4)
-	requireContains(t, s.page(t, "/jobs/"+itoa(leased.ID)), "<span>running</span>")
+	requireContains(t, s.page(t, "/jobs/"+itoa(leased.ID)), "<span>running</span>",
+		`<dd class="tile-detail">1 lease</dd>`,
+		`<dt>Queue wait</dt> <dd class="tile-value">–</dd>`, "known when the first run has a result",
+		`<dt>Simulation</dt> <dd class="tile-value">–</dd>`,
+		`<dt>Turnaround</dt> <dd class="tile-value">–</dd>`,
+	)
+
+	// A job with a result has all three.
+	passed := jobWithSeed(t, s, regressionID, 1)
+	requireAbsent(t, s.page(t, "/jobs/"+itoa(passed.ID)), `<dd class="tile-value">–</dd>`)
 }
 
 func TestBuildRetriesAreShownPerRun(t *testing.T) {

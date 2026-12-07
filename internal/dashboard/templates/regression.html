@@ -52,10 +52,14 @@
     {{range .Timings}}
       <tr>
         <td>{{.Label}}<span class="cell-note">{{.Note}}</span></td>
+        {{if .Measured}}
         <td class="num">{{duration .Median}}</td>
         <td class="num">{{duration .P95}}</td>
         <td class="num">{{duration .Max}}</td>
         <td class="num">{{duration .Total}}</td>
+        {{else}}
+        <td class="num dim">–</td><td class="num dim">–</td><td class="num dim">–</td><td class="num dim">–</td>
+        {{end}}
       </tr>
     {{end}}
     </tbody>
@@ -147,7 +151,7 @@
   <h2 id="jobs">Jobs</h2>
   <nav class="tabs" aria-label="Filter jobs">
   {{range .Tabs}}
-    <a href="{{.URL}}"{{if .Active}} aria-current="true"{{end}}>{{.Label}}<span class="tab-count">{{count .Count}}</span></a>
+    <a href="{{.URL}}"{{if .Active}} aria-current="true"{{end}}>{{.Label}}{{if .ShowCount}}<span class="tab-count">{{count .Count}}</span>{{end}}</a>
   {{end}}
   </nav>
   {{if .Signature}}
@@ -182,7 +186,7 @@
         <td class="num">{{if .Runs}}{{.Runs}}{{else}}<span class="dim">–</span>{{end}}</td>
         <td>{{if .CacheOutcome}}{{.CacheOutcome}}{{else}}<span class="dim">–</span>{{end}}</td>
         <td class="num">{{if .Runs}}{{duration .QueueWaitSeconds}}{{else}}<span class="dim">–</span>{{end}}</td>
-        <td class="num">{{if .Runs}}{{duration .SimulationSeconds}}{{else}}<span class="dim">–</span>{{end}}</td>
+        <td class="num">{{if .SimulationSeconds}}{{duration .SimulationSeconds}}{{else}}<span class="dim">–</span>{{end}}</td>
         <td class="mono muted"{{if .WorkerID}} title="{{.WorkerID}}"{{end}}>{{if .WorkerID}}{{short .WorkerID}}{{else}}<span class="dim">–</span>{{end}}</td>
       </tr>
     {{end}}

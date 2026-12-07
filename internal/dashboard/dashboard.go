@@ -8,6 +8,7 @@
 package dashboard
 
 import (
+	"bytes"
 	"embed"
 	"errors"
 	"fmt"
@@ -194,26 +195,38 @@ func (d *Dashboard) render(w http.ResponseWriter, r *http.Request, status int, p
 	templates := d.pages[page]
 	fragment := r.URL.Query().Get("fragment") != "" && templates.Lookup("live") != nil
 
+	// The page is put together in memory first, so that a template that
+	// fails gives an error and not the first half of a page.
+	var body bytes.Buffer
+	var err error
+	if fragment {
+		err = templates.ExecuteTemplate(&body, "live", data)
+	} else {
+		err = templates.ExecuteTemplate(&body, "layout.html", view{Section: sections[page], Page: data})
+	}
+	if err != nil {
+		d.logger.Error("render dashboard page", "page", page, "error", err)
+		http.Error(w, "the page could not be rendered; the coordinator's log has the details", http.StatusInternalServerError)
+		return
+	}
+
 	header := w.Header()
 	header.Set("Content-Type", "text/html; charset=utf-8")
-	// The pages load nothing from other origins and use no inline script or
-	// style, so the browser can be told to refuse both.
-	header.Set("Content-Security-Policy", "default-src 'self'; frame-ancestors 'none'")
+	// The pages load nothing from other origins, use no inline script or
+	// style and have no forms, so the browser can be told to refuse all of
+	// those.
+	header.Set("Content-Security-Policy", contentSecurityPolicy)
 	header.Set("X-Content-Type-Options", "nosniff")
 	header.Set("Referrer-Policy", "same-origin")
 	header.Set("Cache-Control", "no-store")
 	w.WriteHeader(status)
-	var err error
-	if fragment {
-		err = templates.ExecuteTemplate(w, "live", data)
-	} else {
-		err = templates.ExecuteTemplate(w, "layout.html", view{Section: sections[page], Page: data})
-	}
-	if err != nil {
-		// The status line is sent; all that is left is to say what happened.
-		d.logger.Error("render dashboard page", "page", page, "error", err)
+	if _, err := w.Write(body.Bytes()); err != nil {
+		// The browser went away. There is nobody left to tell.
+		return
 	}
 }
+
+const contentSecurityPolicy = "default-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
 
 // problem is the data of the page shown when something cannot be displayed.
 type problem struct {
@@ -366,6 +379,9 @@ type tile struct {
 type timingRow struct {
 	Label string
 	Note  string
+	// Measured is false while no job has given the row a value; the page
+	// then shows a dash, because a zero would be a claim.
+	Measured bool
 	api.Distribution
 }
 
@@ -380,10 +396,14 @@ type groupRow struct {
 
 // tab is one filter of the job list.
 type tab struct {
-	Label  string
-	Count  int
-	URL    string
-	Active bool
+	Label string
+	Count int
+	// ShowCount is false while the list is limited to one failure
+	// signature: the counts are those of the whole regression and would not
+	// match the list.
+	ShowCount bool
+	URL       string
+	Active    bool
 }
 
 type pagination struct {
@@ -443,11 +463,17 @@ func (d *Dashboard) handleRegression(w http.ResponseWriter, r *http.Request) {
 	if offset < 0 {
 		offset = 0
 	}
+	// A filter that is not one of the tabs is treated as no filter.
 	filter := store.JobFilter{}
+	known := false
 	for _, candidate := range jobFilters {
 		if candidate.value == show {
 			filter = candidate.filter
+			known = true
 		}
+	}
+	if !known {
+		show = ""
 	}
 	filter.Signature = signature
 	jobs, total, err := d.store.ListJobsPage(ctx, regressionID, filter, jobsPerPage, offset)
@@ -516,14 +542,33 @@ func headlineTiles(status api.RegressionStatus, metrics api.RegressionMetrics) [
 	if status.Finished {
 		elapsedLabel = "Duration"
 	}
+	queueWait := tile{Label: "Queue wait, median", Value: "–", Detail: "no job has finished yet"}
+	if metrics.Jobs > 0 {
+		queueWait.Value = formatDuration(metrics.QueueWait.Median)
+		queueWait.Detail = "95th percentile " + formatDuration(metrics.QueueWait.P95)
+	}
+	simulation := tile{Label: "Simulation, median", Value: "–", Detail: "no job has run yet"}
+	if simulated(metrics) {
+		simulation.Value = formatDuration(metrics.Simulation.Median)
+		simulation.Detail = formatDuration(metrics.Simulation.Total) + " in all"
+	} else if metrics.Jobs > 0 {
+		simulation.Detail = "every job so far came from the cache"
+	}
 	return []tile{
 		{Label: "Jobs done", Value: formatCount(status.Done), Detail: "of " + formatCount(status.Jobs)},
 		{Label: elapsedLabel, Value: formatDuration(status.ElapsedSeconds),
 			Detail: "submitted " + status.SubmittedAt.UTC().Format("15:04:05") + " UTC"},
 		{Label: "Cache hit rate", Value: hitRate(status), Detail: cacheDetail},
-		{Label: "Queue wait, median", Value: formatDuration(metrics.QueueWait.Median), Detail: "95th percentile " + formatDuration(metrics.QueueWait.P95)},
-		{Label: "Simulation, median", Value: formatDuration(metrics.Simulation.Median), Detail: formatDuration(metrics.Simulation.Total) + " in all"},
+		queueWait,
+		simulation,
 	}
+}
+
+// simulated reports whether any job of the regression has been simulated.
+// A job answered from the cache has no simulation time, so a regression
+// served entirely from the cache has none to show.
+func simulated(metrics api.RegressionMetrics) bool {
+	return metrics.Simulation.Total > 0
 }
 
 // healthTiles are the figures about the machinery rather than the design:
@@ -555,11 +600,12 @@ func healthTiles(status api.RegressionStatus) []tile {
 }
 
 func timingRows(metrics api.RegressionMetrics) []timingRow {
+	finished := metrics.Jobs > 0
 	return []timingRow{
-		{Label: "Queue wait", Note: "from queued to a worker taking the job", Distribution: metrics.QueueWait},
-		{Label: "Cache lookup", Note: "hashing the sources and asking the coordinator", Distribution: metrics.CacheLookup},
-		{Label: "Simulation", Note: "jobs that ran; cache hits have none", Distribution: metrics.Simulation},
-		{Label: "Turnaround", Note: "from queued to verdict", Distribution: metrics.Turnaround},
+		{Label: "Queue wait", Note: "from queued to a worker taking the job", Measured: finished, Distribution: metrics.QueueWait},
+		{Label: "Cache lookup", Note: "hashing the sources and asking the coordinator", Measured: finished, Distribution: metrics.CacheLookup},
+		{Label: "Simulation", Note: "jobs that ran; cache hits have none", Measured: simulated(metrics), Distribution: metrics.Simulation},
+		{Label: "Turnaround", Note: "from queued to verdict", Measured: finished, Distribution: metrics.Turnaround},
 	}
 }
 
@@ -599,10 +645,11 @@ func jobTabs(base string, status api.RegressionStatus, show string, signature st
 	tabs := make([]tab, 0, len(jobFilters))
 	for _, candidate := range jobFilters {
 		tabs = append(tabs, tab{
-			Label:  candidate.label,
-			Count:  counts[candidate.value],
-			URL:    jobListURL(base, candidate.value, signature, 0) + "#jobs",
-			Active: candidate.value == show,
+			Label:     candidate.label,
+			Count:     counts[candidate.value],
+			ShowCount: signature == "",
+			URL:       jobListURL(base, candidate.value, signature, 0) + "#jobs",
+			Active:    candidate.value == show,
 		})
 	}
 	return tabs
