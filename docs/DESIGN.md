@@ -65,12 +65,27 @@ job is a test name plus a seed.
 **Harness.** Compiles a testbench into a model and runs one job on it. The
 model is identified by a fingerprint: a SHA-256 over the simulator version, the
 compile flags and the contents of every file listed for the testbench in
-`tb/manifest.yaml`.
+`tb/manifest.yaml`. A compile run that fails is run once more; the job that
+triggered the build records the retry in its result (`build_retries`), and the
+coordinator adds them up per regression, so an unreliable build step is
+visible instead of hidden.
 
-**Coordinator and workers** *(planned)*. The coordinator owns all state, in
-Postgres. Workers hold none: they ask for a job, receive a lease, send
-heartbeats while they run it and report the result. A lease that stops being
-renewed expires and its job goes back in the queue.
+**Coordinator and workers.** The coordinator owns all state, in Postgres.
+Workers hold none. A job is `queued`, `leased` or `done`. A worker asks for a
+job and receives a lease with a random token. While it simulates it sends a
+heartbeat every third of the lease period, and at the end it reports the
+result together with the token. The coordinator expires leases whose time has
+run out and puts their jobs back in the queue. A job whose lease expires three
+times is given up with an error, so a job that takes down every worker that
+runs it cannot circulate forever.
+
+**No job lost, none counted twice.** A job can be *simulated* more than once:
+a worker may die, or stall past its lease and then wake up. What happens
+exactly once is *recording a result*. The statement that stores a result only
+matches while the reported token is the job's current lease, so a worker whose
+lease expired is refused, and a unique index allows one result per job even if
+that code were wrong. A job is never lost because it only leaves the queue by
+being leased, and a lease always ends in a result or in an expiry.
 
 **Result cache** *(planned)*. The key is a SHA-256 over the model fingerprint's
 inputs plus test name, seed, cycle budget, fault-injection settings and worker
@@ -85,8 +100,12 @@ a signature, and failures are grouped by signature.
 
 **Workers pull; the coordinator does not push.** The coordinator never needs a
 worker's address and has one way to notice a dead worker, the expired lease.
-The cost is that a dead worker's job waits a full lease period before anyone
-else picks it up.
+The cost is that a dead worker's job waits a full lease period (15 seconds by
+default) before anyone else picks it up.
+
+**Only the coordinator's clock decides when a lease has expired.** Workers are
+told how often to send heartbeats, not when their lease ends, so a worker with
+a wrong clock cannot keep a job or lose one.
 
 **Postgres is the queue.** Claiming a job and recording its result are
 transactions in the same store, which is what makes "exactly once" checkable
@@ -119,7 +138,10 @@ pass. Catching it would mean running every job more than once.
 | Part | State |
 |---|---|
 | Design snapshot, two testbenches, harness, fault injection, worker image | built |
-| Coordinator, workers, leases, requeue | planned |
+| Coordinator, workers, leases, heartbeats, requeue, REST API, CLI | built |
 | Result cache | planned |
 | Flaky detection, triage, priorities | planned |
 | Dashboard, metrics, benchmark | planned |
+
+Until priorities are built, jobs are handed out in the order they were
+submitted; a regression's priority is stored but not yet used.
