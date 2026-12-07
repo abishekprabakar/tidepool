@@ -1,0 +1,15 @@
+# 100 jobs at the default length of about one second each: 5 tests x 20 seeds,
+# from both testbenches.
+#
+#   tidepool submit examples/hundred.yaml --wait
+name: hundred
+priority: nightly
+tests:
+  - rand_alu
+  - rand_mem
+  - rand_branch
+  - rand_mix
+  - sha_multi
+seeds:
+  first: 1
+  count: 20

@@ -1,0 +1,19 @@
+# A small regression for trying things out: 8 tests x 3 seeds = 24 short jobs.
+#
+#   tidepool submit examples/smoke.yaml --wait
+name: smoke
+priority: premerge
+tests:
+  - rand_alu
+  - rand_mem
+  - rand_branch
+  - rand_mix
+  - sha_single
+  - sha_multi
+  - sha_boundary
+  - sha_bswap
+seeds:
+  first: 1
+  count: 3
+# Shorter than the default of about one second per job.
+cycle_budget: 500000

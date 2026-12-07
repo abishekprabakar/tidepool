@@ -1,0 +1,30 @@
+# 200 short jobs with fault injection, to see failures: 8 tests x 25 seeds.
+# About 6% of the jobs fail on every run and about 2% fail on some runs.
+#
+#   tidepool submit examples/faults.yaml --wait
+#   tidepool status <id> --failures
+name: faults
+priority: nightly
+tests:
+  - rand_alu
+  - rand_mem
+  - rand_branch
+  - rand_mix
+  - sha_single
+  - sha_multi
+  - sha_boundary
+  - sha_bswap
+seeds:
+  first: 1
+  count: 25
+cycle_budget: 200000
+# Same settings as configs/faults.example.yaml.
+faults:
+  salt: example
+  deterministic:
+    percent: 6
+    kinds: [scoreboard_mismatch, cpu_trap, watchdog_timeout]
+  flaky:
+    percent: 2
+    fail_probability: 0.5
+    kinds: [sim_crash, watchdog_timeout]

@@ -53,23 +53,23 @@ const (
 // passes every test.
 type FaultConfig struct {
 	// Salt changes which jobs are picked without changing how many.
-	Salt          string              `yaml:"salt"`
-	Deterministic DeterministicFaults `yaml:"deterministic"`
-	Flaky         FlakyFaults         `yaml:"flaky"`
+	Salt          string              `yaml:"salt" json:"salt"`
+	Deterministic DeterministicFaults `yaml:"deterministic" json:"deterministic"`
+	Flaky         FlakyFaults         `yaml:"flaky" json:"flaky"`
 }
 
 // DeterministicFaults configures jobs that fail on every run.
 type DeterministicFaults struct {
-	Percent float64  `yaml:"percent"`
-	Kinds   []string `yaml:"kinds"`
+	Percent float64  `yaml:"percent" json:"percent"`
+	Kinds   []string `yaml:"kinds" json:"kinds"`
 }
 
 // FlakyFaults configures jobs that fail on some runs and pass on others.
 type FlakyFaults struct {
-	Percent float64 `yaml:"percent"`
+	Percent float64 `yaml:"percent" json:"percent"`
 	// FailProbability is the chance that one run of a flaky job fails.
-	FailProbability float64  `yaml:"fail_probability"`
-	Kinds           []string `yaml:"kinds"`
+	FailProbability float64  `yaml:"fail_probability" json:"fail_probability"`
+	Kinds           []string `yaml:"kinds" json:"kinds"`
 }
 
 // FaultDecision is the outcome of applying a FaultConfig to one run of one
@@ -106,13 +106,14 @@ func ParseFaultConfig(data []byte) (*FaultConfig, error) {
 	if err := decoder.Decode(&config); err != nil {
 		return nil, fmt.Errorf("parse fault config: %w", err)
 	}
-	if err := config.validate(); err != nil {
+	if err := config.Validate(); err != nil {
 		return nil, err
 	}
 	return &config, nil
 }
 
-func (c *FaultConfig) validate() error {
+// Validate checks the percentages, the probability and the kind names.
+func (c *FaultConfig) Validate() error {
 	if c.Deterministic.Percent < 0 || c.Flaky.Percent < 0 {
 		return errors.New("percent must not be negative")
 	}
@@ -138,6 +139,24 @@ func (c *FaultConfig) validate() error {
 	for _, kind := range c.Flaky.Kinds {
 		if !IsKnownFaultKind(kind) {
 			return fmt.Errorf("flaky.kinds: unknown fault kind %q", kind)
+		}
+	}
+	return nil
+}
+
+// CheckTestbench reports an error if the configuration could pick a job of
+// this testbench for a fault but names no fault kind the testbench
+// implements. Checking this when a regression is submitted avoids finding it
+// out job by job on the workers.
+func (c *FaultConfig) CheckTestbench(tb Testbench) error {
+	if c.Deterministic.Percent > 0 {
+		if _, err := pickKind(c.Deterministic.Kinds, tb, 0); err != nil {
+			return fmt.Errorf("deterministic.kinds: %w", err)
+		}
+	}
+	if c.Flaky.Percent > 0 {
+		if _, err := pickKind(c.Flaky.Kinds, tb, 0); err != nil {
+			return fmt.Errorf("flaky.kinds: %w", err)
 		}
 	}
 	return nil
