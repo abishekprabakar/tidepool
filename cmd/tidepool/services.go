@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"time"
 
 	"github.com/abishekprabakar/tidepool/internal/client"
@@ -58,7 +59,11 @@ func runCoordinator(ctx context.Context, args []string, stderr io.Writer) int {
 	leaseDuration := flags.Duration("lease", envDuration("TIDEPOOL_LEASE", defaults.LeaseDuration),
 		"how long a job stays with a worker that sends no heartbeat")
 	maxAttempts := flags.Int("max-attempts", defaults.MaxAttempts,
-		"leases a job may use up before it is given up with an error")
+		"expired leases after which a job is given up with an error")
+	nightlyDelay := flags.Duration("nightly-delay", envDuration("TIDEPOOL_NIGHTLY_DELAY", defaults.NightlyDelay),
+		"how long a nightly job yields to premerge jobs; after waiting this long it goes ahead of new premerge jobs. 0 switches priorities off")
+	maxReruns := flags.Int("reruns", envInt("TIDEPOOL_RERUNS", defaults.MaxReruns),
+		"how many times a failing job is run again to see whether it is flaky. 0 switches flaky detection off")
 	verbose := flags.Bool("verbose", false, "log every recorded result")
 	if err := flags.Parse(args); err != nil {
 		return exitError
@@ -100,6 +105,8 @@ func runCoordinator(ctx context.Context, args []string, stderr io.Writer) int {
 	config := defaults
 	config.LeaseDuration = *leaseDuration
 	config.MaxAttempts = *maxAttempts
+	config.NightlyDelay = *nightlyDelay
+	config.MaxReruns = *maxReruns
 	server, err := coordinator.New(jobStore, logs, loadManifest, config, logger)
 	if err != nil {
 		fmt.Fprintf(stderr, "tidepool: %v\n", err)
@@ -118,7 +125,8 @@ func runCoordinator(ctx context.Context, args []string, stderr io.Writer) int {
 	serveErr := make(chan error, 1)
 	go func() { serveErr <- httpServer.ListenAndServe() }()
 	logger.Info("coordinator started", "listen", *listen, "lease", config.LeaseDuration,
-		"max_attempts", config.MaxAttempts, "tests", len(manifest.TestNames()))
+		"max_attempts", config.MaxAttempts, "nightly_delay", config.NightlyDelay, "reruns", config.MaxReruns,
+		"tests", len(manifest.TestNames()))
 
 	select {
 	case err := <-serveErr:
@@ -168,6 +176,21 @@ func envDuration(name string, fallback time.Duration) time.Duration {
 		return fallback
 	}
 	parsed, err := time.ParseDuration(value)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "tidepool: ignoring %s=%q: %v\n", name, value, err)
+		return fallback
+	}
+	return parsed
+}
+
+// envInt reads a whole number from the environment. An unset variable gives
+// the fallback. A malformed one is reported and then also gives the fallback.
+func envInt(name string, fallback int) int {
+	value := os.Getenv(name)
+	if value == "" {
+		return fallback
+	}
+	parsed, err := strconv.Atoi(value)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "tidepool: ignoring %s=%q: %v\n", name, value, err)
 		return fallback

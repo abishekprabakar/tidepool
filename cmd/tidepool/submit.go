@@ -93,11 +93,24 @@ func runSubmit(ctx context.Context, args []string, stdout io.Writer, stderr io.W
 	}
 	fmt.Fprintln(stdout)
 	printStatus(stdout, status)
-	if err := printAuditMismatches(ctx, coordinator, status, stdout); err != nil {
+	if err := printStatusDetails(ctx, coordinator, status, stdout); err != nil {
 		printClientError(stderr, *coordinatorURL, err)
 		return exitError
 	}
 	return exitCodeForStatus(status)
+}
+
+// printStatusDetails prints what the counts of a status only hint at: the
+// tests that had flaky jobs, and the audit mismatches. Both need a second
+// request, which is only made if there is something to show.
+func printStatusDetails(ctx context.Context, coordinator *client.Client, status api.RegressionStatus, stdout io.Writer) error {
+	if err := printFlakyTests(ctx, coordinator, status, stdout); err != nil {
+		return err
+	}
+	if status.Failed+status.Flaky+status.Errors > 0 {
+		fmt.Fprintf(stdout, "\nfailures grouped by cause: tidepool triage %d\n", status.ID)
+	}
+	return printAuditMismatches(ctx, coordinator, status, stdout)
 }
 
 // waitForRegression polls until the regression has finished, printing a line
@@ -116,9 +129,9 @@ func waitForRegression(ctx context.Context, coordinator *client.Client, regressi
 			failures = 0
 			if status.Done != lastDone {
 				lastDone = status.Done
-				fmt.Fprintf(stdout, "  %6.1fs  done %d/%d  running %d  queued %d  failed %d\n",
+				fmt.Fprintf(stdout, "  %6.1fs  done %d/%d  running %d  queued %d  failed %d  flaky %d\n",
 					status.ElapsedSeconds, status.Done, status.Jobs, status.Leased, status.Queued,
-					status.Failed+status.Errors)
+					status.Failed+status.Errors, status.Flaky)
 			}
 			if status.Finished {
 				return status, nil
@@ -133,11 +146,18 @@ func waitForRegression(ctx context.Context, coordinator *client.Client, regressi
 	}
 }
 
-// exitCodeForStatus is 0 only when every job has passed and no cache audit
-// found a stored result that could not be reproduced. An audit mismatch needs
-// a person to look at it even if the re-run itself passed.
+// exitCodeForStatus is 0 when the regression has finished, no job failed or
+// ended in an error, and no cache audit found a stored result that could not
+// be reproduced.
+//
+// A flaky job does not make the exit status non-zero: it failed and then
+// passed when run again, and the point of telling flaky failures from real
+// ones is that only the real ones stop a merge. Flaky jobs are still listed
+// in the output. An audit mismatch does make it non-zero, because it needs a
+// person to look at it even if the re-run itself passed.
 func exitCodeForStatus(status api.RegressionStatus) int {
-	if status.Finished && status.Passed == status.Jobs && status.AuditMismatched == 0 {
+	clean := status.Failed == 0 && status.Errors == 0 && status.AuditMismatched == 0
+	if status.Finished && clean && status.Passed+status.Flaky == status.Jobs {
 		return exitOK
 	}
 	return exitFailed
@@ -178,7 +198,7 @@ func runStatus(ctx context.Context, args []string, stdout io.Writer, stderr io.W
 		return exitOK
 	}
 	printStatus(stdout, status)
-	if err := printAuditMismatches(ctx, coordinator, status, stdout); err != nil {
+	if err := printStatusDetails(ctx, coordinator, status, stdout); err != nil {
 		printClientError(stderr, *coordinatorURL, err)
 		return exitError
 	}
@@ -218,8 +238,14 @@ func printStatus(stdout io.Writer, status api.RegressionStatus) {
 		status.ID, status.Name, status.Priority, state, status.ElapsedSeconds, elapsed)
 	fmt.Fprintf(stdout, "  jobs            %d: %d queued, %d running, %d done\n",
 		status.Jobs, status.Queued, status.Leased, status.Done)
-	fmt.Fprintf(stdout, "  results         %d passed, %d failed, %d errors\n",
-		status.Passed, status.Failed, status.Errors)
+	fmt.Fprintf(stdout, "  results         %d passed, %d failed, %d flaky, %d errors\n",
+		status.Passed, status.Failed, status.Flaky, status.Errors)
+	if status.MaxReruns == 0 {
+		fmt.Fprintln(stdout, "  reruns          off (a failing job is not run again, so flaky jobs are not detected)")
+	} else {
+		fmt.Fprintf(stdout, "  reruns          %d (a failing job is run again up to %d times; runs that disagree make it flaky)\n",
+			status.Reruns, status.MaxReruns)
+	}
 	printCacheStatus(stdout, status)
 	fmt.Fprintf(stdout, "  expired leases  %d (a worker stopped responding and its job was requeued)\n",
 		status.ExpiredLeases)
@@ -281,7 +307,11 @@ func printJobs(stdout io.Writer, jobs []api.Job, all bool) {
 		if job.State == api.JobDone {
 			verdict = job.Status
 		}
-		fmt.Fprintf(stdout, "job %-6d %-13s seed=%-6d %-7s attempts=%d", job.ID, job.Test, job.Seed, verdict, job.Attempts)
+		fmt.Fprintf(stdout, "job %-6d %-13s seed=%-6d %-7s runs=%d", job.ID, job.Test, job.Seed, verdict, job.Runs)
+		if job.Attempts != job.Runs {
+			// More leases than runs: a worker died and the run was repeated.
+			fmt.Fprintf(stdout, " leases=%d", job.Attempts)
+		}
 		if job.CacheOutcome != "" {
 			fmt.Fprintf(stdout, " cache=%s", job.CacheOutcome)
 		}
@@ -290,7 +320,7 @@ func printJobs(stdout io.Writer, jobs []api.Job, all bool) {
 		}
 		fmt.Fprintln(stdout)
 		if didNotPass {
-			fmt.Fprintf(stdout, "           %s: %s\n", job.FailureKind, job.FailureMessage)
+			fmt.Fprintf(stdout, "           %s [%s]: %s\n", job.FailureKind, job.FailureSignature, job.FailureMessage)
 		}
 	}
 	if listed == 0 {
@@ -346,11 +376,18 @@ func printJobDetail(stdout io.Writer, detail api.JobDetail) {
 		fmt.Fprintf(stdout, "  %s: %s\n", job.FailureKind, job.FailureMessage)
 	}
 
+	if job.FailureSignature != "" {
+		fmt.Fprintf(stdout, "  failure signature %s\n", job.FailureSignature)
+	}
+
 	for _, attempt := range detail.Attempts {
-		fmt.Fprintf(stdout, "  attempt %d on worker %s: %s\n", attempt.Number, attempt.WorkerID, attempt.Outcome)
+		fmt.Fprintf(stdout, "  run %d, lease %d on worker %s: %s\n", attempt.Run, attempt.Number, attempt.WorkerID, attempt.Outcome)
 		if attempt.Result != nil {
 			result := attempt.Result
 			fmt.Fprintf(stdout, "    result      %s, %d cycles, %.3fs of simulation\n", result.Status, result.Cycles, result.WallSeconds)
+			if result.FailureKind != "" {
+				fmt.Fprintf(stdout, "    failure     %s: %s\n", result.FailureKind, result.FailureMessage)
+			}
 			if !result.ModelReused {
 				fmt.Fprintf(stdout, "    model       compiled in %.1fs, %d compile runs retried\n", result.BuildSeconds, result.BuildRetries)
 			}
@@ -394,19 +431,26 @@ func runLog(ctx context.Context, args []string, stdout io.Writer, stderr io.Writ
 	flags := flag.NewFlagSet("tidepool log", flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	coordinatorURL := addCoordinatorFlag(flags)
+	run := flags.Int("run", 0, "for a job that was run again: which run's log to print (default: the run the verdict describes, the first failing one)")
 	positional, err := parseInterleaved(flags, args)
 	if err != nil {
 		return exitError
 	}
 	jobID, ok := parseID(positional)
-	if !ok {
-		fmt.Fprintln(stderr, "usage: tidepool log JOB-ID [--coordinator URL]")
+	if !ok || *run < 0 {
+		fmt.Fprintln(stderr, "usage: tidepool log JOB-ID [--run N] [--coordinator URL]")
 		return exitError
 	}
 
-	log, err := client.New(*coordinatorURL).JobLog(ctx, jobID)
+	coordinator := client.New(*coordinatorURL)
+	var log string
+	if *run == 0 {
+		log, err = coordinator.JobLog(ctx, jobID)
+	} else {
+		log, err = coordinator.JobRunLog(ctx, jobID, *run)
+	}
 	if errors.Is(err, api.ErrNotFound) {
-		fmt.Fprintf(stderr, "tidepool: job %d does not exist or has no result yet\n", jobID)
+		fmt.Fprintf(stderr, "tidepool: job %d does not exist, or has no result yet for the run asked for\n", jobID)
 		return exitError
 	}
 	if err != nil {
@@ -462,7 +506,7 @@ func runVerify(ctx context.Context, args []string, stdout io.Writer, stderr io.W
 			expired++
 		}
 	}
-	fmt.Fprintf(stdout, "regression %d: %d jobs, %d done, %d results, %d leases granted, %d of them expired\n",
+	fmt.Fprintf(stdout, "regression %d: %d jobs, %d done, %d runs with a result, %d leases granted, %d of them expired\n",
 		regressionID, len(jobs), status.Done, results, len(attempts), expired)
 
 	problems := verify.ExactlyOnce(status, jobs, attempts)
@@ -473,9 +517,9 @@ func runVerify(ctx context.Context, args []string, stdout io.Writer, stderr io.W
 		return exitFailed
 	}
 	if status.Finished {
-		fmt.Fprintln(stdout, "ok: every job is done and has exactly one result")
+		fmt.Fprintln(stdout, "ok: every job is done, and every run of every job has exactly one result")
 	} else {
-		fmt.Fprintln(stdout, "ok so far: no job has more than one result; the regression is still running")
+		fmt.Fprintln(stdout, "ok so far: no run of a job has more than one result; the regression is still running")
 	}
 	return exitOK
 }

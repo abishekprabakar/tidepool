@@ -234,3 +234,95 @@ func TestJobDetailShowsTheCacheRecord(t *testing.T) {
 		}
 	}
 }
+
+// A flaky job failed and then passed when run again. It is reported, but it
+// does not stop a merge: the exit status stays zero.
+func TestFlakyJobsDoNotMakeTheExitStatusNonZero(t *testing.T) {
+	flakyOnly := api.RegressionStatus{Jobs: 10, Done: 10, Passed: 9, Flaky: 1, Finished: true}
+	if got := exitCodeForStatus(flakyOnly); got != exitOK {
+		t.Errorf("exit code with 9 passed and 1 flaky: %d, want %d", got, exitOK)
+	}
+	flakyAndFailed := api.RegressionStatus{Jobs: 10, Done: 10, Passed: 8, Flaky: 1, Failed: 1, Finished: true}
+	if got := exitCodeForStatus(flakyAndFailed); got != exitFailed {
+		t.Errorf("exit code with a real failure next to a flaky job: %d, want %d", got, exitFailed)
+	}
+}
+
+func TestStatusOutputShowsFlakyJobsAndReruns(t *testing.T) {
+	var output bytes.Buffer
+	printStatus(&output, api.RegressionStatus{
+		ID: 3, Name: "n", Priority: "nightly", Jobs: 20, Done: 20, Passed: 16, Failed: 2, Flaky: 2, Finished: true,
+		MaxReruns: 2, Reruns: 6,
+	})
+	text := output.String()
+	for _, want := range []string{"16 passed, 2 failed, 2 flaky, 0 errors", "reruns          6 (a failing job is run again up to 2 times"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("status output lacks %q:\n%s", want, text)
+		}
+	}
+
+	var off bytes.Buffer
+	printStatus(&off, api.RegressionStatus{ID: 3, Jobs: 1, Done: 1, Passed: 1, Finished: true})
+	if !strings.Contains(off.String(), "reruns          off") {
+		t.Errorf("status of a regression without reruns:\n%s", off.String())
+	}
+}
+
+func TestTriageOutputShowsEachGroupWithAnExample(t *testing.T) {
+	groups := []api.FailureGroup{
+		{
+			Signature: "dea5e0c3ca848178", FailureKind: "cpu_trap",
+			NormalizedMessage: "%Error: [soc_tb] CPU trap at cycle <n> pc=<hex> insn=<hex>",
+			Jobs:              5, Failed: 4, Flaky: 1, Tests: []string{"rand_alu", "rand_mix"},
+			ExampleJobID: 204, ExampleTest: "rand_mix", ExampleSeed: 1,
+		},
+		{
+			Signature: "0123456789abcdef", FailureKind: "build_failed",
+			NormalizedMessage: "%Error: [harness] model build failed",
+			Jobs:              1, Errors: 1, Tests: []string{"sha_multi"},
+			ExampleJobID: 210, ExampleTest: "sha_multi", ExampleSeed: 3,
+		},
+	}
+	var output bytes.Buffer
+	printFailureGroups(&output, 7, groups)
+	text := output.String()
+	for _, want := range []string{
+		"regression 7: 6 jobs did not pass cleanly, for 2 distinct reasons",
+		"dea5e0c3ca848178  cpu_trap  5 jobs (4 failed, 1 flaky)",
+		"%Error: [soc_tb] CPU trap at cycle <n> pc=<hex> insn=<hex>",
+		"tests:   rand_alu, rand_mix",
+		"example: job 204, rand_mix seed 1; see its log with: tidepool log 204",
+		"0123456789abcdef  build_failed  1 job (1 error)",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("triage output lacks %q:\n%s", want, text)
+		}
+	}
+
+	var empty bytes.Buffer
+	printFailureGroups(&empty, 7, nil)
+	if !strings.Contains(empty.String(), "no failures") {
+		t.Errorf("triage output for a clean regression: %q", empty.String())
+	}
+}
+
+func TestTestsOutputShowsTheFlakinessRate(t *testing.T) {
+	var output bytes.Buffer
+	printTestStats(&output, []api.TestStats{
+		{Test: "rand_alu", Runs: 40, Passed: 37, Failed: 2, Flaky: 1, FlakyRate: 0.025, CacheHits: 60},
+		{Test: "sha_multi", Runs: 25, Passed: 25},
+	})
+	lines := strings.Split(output.String(), "\n")
+	if len(lines) < 3 {
+		t.Fatalf("output too short:\n%s", output.String())
+	}
+	if fields := strings.Fields(lines[1]); len(fields) != 8 || fields[0] != "rand_alu" || fields[1] != "40" || fields[4] != "1" || fields[5] != "2.5%" || fields[7] != "60" {
+		t.Errorf("row of rand_alu: %q", lines[1])
+	}
+	if fields := strings.Fields(lines[2]); len(fields) != 8 || fields[5] != "0.0%" {
+		t.Errorf("row of sha_multi: %q", lines[2])
+	}
+	if !strings.Contains(output.String(), "flaky rate = flaky / runs") {
+		t.Error("the output does not say how the rate is defined")
+	}
+}
