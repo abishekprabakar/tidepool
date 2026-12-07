@@ -148,9 +148,8 @@ func harnessBuild(ctx context.Context, args []string, stdout io.Writer, stderr i
 		} else {
 			fmt.Fprintf(stdout, "%-8s built in %5.1fs   %s\n", tb.Name, model.BuildSeconds, model.Binary)
 		}
-		if model.BuildAttempts > 1 {
-			fmt.Fprintf(stdout, "         note: the first compile attempt failed and was retried; its log is in %s\n",
-				filepath.Dir(filepath.Dir(model.Binary)))
+		for _, failedLog := range model.FailedBuildLogs {
+			fmt.Fprintf(stdout, "         note: a compile run failed and was retried; its log is %s\n", failedLog)
 		}
 	}
 	return exitOK
@@ -221,10 +220,14 @@ func harnessRun(ctx context.Context, args []string, stdout io.Writer, stderr io.
 		printResult(stdout, result)
 	}
 
-	if result.Status != harness.StatusPass {
+	switch result.Status {
+	case harness.StatusPass:
+		return exitOK
+	case harness.StatusFail:
 		return exitFailed
+	default:
+		return exitError
 	}
-	return exitOK
 }
 
 // prepareRunner loads the manifest and the optional fault config and sets up
@@ -263,8 +266,11 @@ func printResult(stdout io.Writer, result harness.Result) {
 		fmt.Fprintf(stdout, "  fault injection: class=%s kind=%s fired=%t\n",
 			result.Fault.Class, result.Fault.Kind, result.Fault.Fired)
 	}
-	if !result.ModelReused {
+	if !result.ModelReused && result.Status != harness.StatusError {
 		fmt.Fprintf(stdout, "  model built in %.1fs\n", result.BuildSeconds)
+	}
+	if result.BuildRetries > 0 {
+		fmt.Fprintf(stdout, "  model build: %d compile run(s) failed and were retried; see the log\n", result.BuildRetries)
 	}
 	fmt.Fprintf(stdout, "  log: %s\n", result.LogPath)
 }
@@ -306,6 +312,7 @@ func harnessSweep(ctx context.Context, args []string, stdout io.Writer, stderr i
 
 	passed := 0
 	failed := 0
+	buildRetries := 0
 	failuresByKind := make(map[string]int)
 	jobsByFaultClass := make(map[string]int)
 	var totalWallSeconds float64
@@ -325,7 +332,16 @@ func harnessSweep(ctx context.Context, args []string, stdout io.Writer, stderr i
 				return exitError
 			}
 
+			// A model that cannot be built would fail every remaining job
+			// the same way, so stop at the first one.
+			if result.Status == harness.StatusError {
+				fmt.Fprintf(stderr, "tidepool: %s seed %d: %s\n  log: %s\n",
+					test, seed, result.FailureMessage, result.LogPath)
+				return exitError
+			}
+
 			totalWallSeconds += result.WallSeconds
+			buildRetries += result.BuildRetries
 			if result.Fault.Class != "" {
 				jobsByFaultClass[result.Fault.Class]++
 			}
@@ -344,6 +360,9 @@ func harnessSweep(ctx context.Context, args []string, stdout io.Writer, stderr i
 
 	fmt.Fprintf(stdout, "\n%d jobs: %d passed, %d failed, %.1fs of simulation\n",
 		passed+failed, passed, failed, totalWallSeconds)
+	if buildRetries > 0 {
+		fmt.Fprintf(stdout, "model build: %d compile run(s) failed and were retried\n", buildRetries)
+	}
 	printCounts(stdout, "failures by kind", failuresByKind)
 	printCounts(stdout, "jobs selected for fault injection, by class", jobsByFaultClass)
 

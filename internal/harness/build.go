@@ -23,13 +23,69 @@ type Builder struct {
 
 // Model is a compiled testbench.
 type Model struct {
-	Testbench        string  `json:"testbench"`
-	Fingerprint      string  `json:"fingerprint"`
-	SimulatorVersion string  `json:"simulator_version"`
-	Binary           string  `json:"binary"`
-	Reused           bool    `json:"reused"` // true when an earlier build was found
-	BuildSeconds     float64 `json:"build_seconds"`
-	BuildAttempts    int     `json:"build_attempts"` // compile runs needed; 0 when reused
+	Testbench        string `json:"testbench"`
+	Fingerprint      string `json:"fingerprint"`
+	SimulatorVersion string `json:"simulator_version"`
+	Binary           string `json:"binary"`
+
+	// Reused is true when this call found the model already built.
+	Reused bool `json:"reused"`
+	// BuildSeconds is the time this call spent compiling; 0 when reused.
+	BuildSeconds float64 `json:"build_seconds"`
+	// WaitSeconds is the time this call spent waiting for another process
+	// that was compiling the same model.
+	WaitSeconds float64 `json:"wait_seconds"`
+	// BuildAttempts is the number of compile runs this call made; 0 when
+	// reused, 1 normally, more when a compile run failed and was retried.
+	BuildAttempts int `json:"build_attempts"`
+	// FailedBuildLogs are the kept logs of compile runs that failed before
+	// the one that succeeded.
+	FailedBuildLogs []string `json:"failed_build_logs,omitempty"`
+}
+
+// BuildRetries returns how many compile runs failed before the model was
+// built. It is 0 for a normal build and for a reused model.
+func (m Model) BuildRetries() int {
+	if m.BuildAttempts <= 1 {
+		return 0
+	}
+	return m.BuildAttempts - 1
+}
+
+// BuildError reports that a model could not be built. Runner.Run turns it
+// into an error result, so that a broken build is recorded for every job it
+// affects instead of stopping the worker.
+type BuildError struct {
+	Testbench string
+	// Attempts is the number of compile runs made; 0 if the build failed
+	// before compiling anything.
+	Attempts int
+	// FailedLogs are the kept logs of the failed compile runs.
+	FailedLogs []string
+	Err        error
+}
+
+func (e *BuildError) Error() string {
+	text := fmt.Sprintf("build testbench %q failed: %v", e.Testbench, e.Err)
+	if e.Attempts > 1 {
+		text = fmt.Sprintf("build testbench %q failed after %d attempts: %v", e.Testbench, e.Attempts, e.Err)
+	}
+	if len(e.FailedLogs) > 0 {
+		text += " (full logs: " + strings.Join(e.FailedLogs, ", ") + ")"
+	}
+	return text
+}
+
+func (e *BuildError) Unwrap() error {
+	return e.Err
+}
+
+// Retries returns how many compile runs were made after the first one.
+func (e *BuildError) Retries() int {
+	if e.Attempts <= 1 {
+		return 0
+	}
+	return e.Attempts - 1
 }
 
 // modelRecord is written next to each binary as model.json, for debugging.
@@ -98,33 +154,60 @@ const buildAttempts = 2
 // if no model with the current fingerprint exists.
 //
 // A model is built in a temporary directory and moved into place with one
-// rename, so a model directory is either absent or complete. Two processes
-// that build the same model at the same time both succeed: one rename wins
-// and the other process uses the winner's copy.
+// rename, so a model directory is either absent or complete. A lock file per
+// model makes sure only one process compiles it; the others wait and then use
+// the finished copy. That matters when several workers share a build
+// directory and all start with the same job.
+//
+// A failed build is returned as a *BuildError.
 func (b *Builder) EnsureBuilt(ctx context.Context, tb Testbench) (Model, error) {
 	fingerprint, err := ModelFingerprint(b.root, tb, b.simulatorVersion)
 	if err != nil {
-		return Model{}, fmt.Errorf("fingerprint testbench %q: %w", tb.Name, err)
+		return Model{}, &BuildError{Testbench: tb.Name, Err: fmt.Errorf("fingerprint inputs: %w", err)}
 	}
 
 	modelsDir := filepath.Join(b.buildDir, "models")
 	modelName := tb.Name + "-" + fingerprint[:16]
 	modelDir := filepath.Join(modelsDir, modelName)
-	binaryName := "V" + tb.TopModule
 
 	model := Model{
 		Testbench:        tb.Name,
 		Fingerprint:      fingerprint,
 		SimulatorVersion: b.simulatorVersion,
-		Binary:           filepath.Join(modelDir, binaryName),
+		Binary:           filepath.Join(modelDir, "V"+tb.TopModule),
 	}
 	if fileExists(model.Binary) {
 		model.Reused = true
 		return model, nil
 	}
 	if err := os.MkdirAll(modelsDir, 0o755); err != nil {
-		return Model{}, fmt.Errorf("create models directory: %w", err)
+		return Model{}, &BuildError{Testbench: tb.Name, Err: fmt.Errorf("create models directory: %w", err)}
 	}
+
+	waitStarted := time.Now()
+	unlock, err := lockFile(ctx, filepath.Join(modelsDir, modelName+".lock"))
+	if err != nil {
+		if ctx.Err() != nil {
+			return Model{}, ctx.Err()
+		}
+		return Model{}, &BuildError{Testbench: tb.Name, Err: fmt.Errorf("lock model: %w", err)}
+	}
+	defer unlock()
+
+	// Another process may have finished the build while this one waited.
+	if fileExists(model.Binary) {
+		model.Reused = true
+		model.WaitSeconds = time.Since(waitStarted).Seconds()
+		return model, nil
+	}
+	return b.compile(ctx, tb, model, modelsDir, modelName)
+}
+
+// compile runs the compile step, up to buildAttempts times, and moves the
+// result into place. The caller holds the model's lock.
+func (b *Builder) compile(ctx context.Context, tb Testbench, model Model, modelsDir string, modelName string) (Model, error) {
+	modelDir := filepath.Dir(model.Binary)
+	binaryName := filepath.Base(model.Binary)
 
 	started := time.Now()
 	var compileErr error
@@ -133,7 +216,12 @@ func (b *Builder) EnsureBuilt(ctx context.Context, tb Testbench) (Model, error) 
 
 		tempDir, err := os.MkdirTemp(modelsDir, ".building-"+modelName+"-")
 		if err != nil {
-			return Model{}, fmt.Errorf("create temporary build directory: %w", err)
+			return Model{}, &BuildError{
+				Testbench:  tb.Name,
+				Attempts:   attempt - 1,
+				FailedLogs: model.FailedBuildLogs,
+				Err:        fmt.Errorf("create temporary build directory: %w", err),
+			}
 		}
 		compileErr = b.runVerilator(ctx, tb, tempDir, binaryName)
 		if compileErr != nil {
@@ -141,11 +229,11 @@ func (b *Builder) EnsureBuilt(ctx context.Context, tb Testbench) (Model, error) 
 			// caller has given up.
 			failedLog := filepath.Join(modelsDir, fmt.Sprintf("%s.build-failed-%d.log", modelName, attempt))
 			if copyFile(filepath.Join(tempDir, "build.log"), failedLog) == nil {
-				compileErr = fmt.Errorf("%w (full log: %s)", compileErr, failedLog)
+				model.FailedBuildLogs = append(model.FailedBuildLogs, failedLog)
 			}
 			os.RemoveAll(tempDir)
 			if ctx.Err() != nil {
-				break
+				return Model{}, ctx.Err()
 			}
 			continue
 		}
@@ -156,12 +244,21 @@ func (b *Builder) EnsureBuilt(ctx context.Context, tb Testbench) (Model, error) 
 		// does nothing.
 		os.RemoveAll(tempDir)
 		if err != nil {
-			return Model{}, err
+			return Model{}, &BuildError{
+				Testbench:  tb.Name,
+				Attempts:   attempt,
+				FailedLogs: model.FailedBuildLogs,
+				Err:        err,
+			}
 		}
 		return model, nil
 	}
-	return Model{}, fmt.Errorf("build testbench %q failed after %d attempts: %w",
-		tb.Name, model.BuildAttempts, compileErr)
+	return Model{}, &BuildError{
+		Testbench:  tb.Name,
+		Attempts:   model.BuildAttempts,
+		FailedLogs: model.FailedBuildLogs,
+		Err:        compileErr,
+	}
 }
 
 // finishBuild verifies a freshly compiled model and moves it into place.
@@ -169,7 +266,7 @@ func (b *Builder) EnsureBuilt(ctx context.Context, tb Testbench) (Model, error) 
 // system, not by the compile step.
 func (b *Builder) finishBuild(tb Testbench, model *Model, tempDir string, modelDir string) error {
 	if err := checkDeclaredInputs(b.root, b.buildDir, tempDir, tb.InputFiles()); err != nil {
-		return fmt.Errorf("testbench %q: %w", tb.Name, err)
+		return err
 	}
 	if err := b.writeModelRecord(tb, *model, tempDir); err != nil {
 		return err

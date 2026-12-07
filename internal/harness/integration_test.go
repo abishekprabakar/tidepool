@@ -660,3 +660,96 @@ func TestIntegrationBuildGivesUpAfterTwoAttempts(t *testing.T) {
 		}
 	}
 }
+
+// When a compile run fails and is retried, the job that triggered the build
+// says so in its result and log. The next job, which reuses the model, does
+// not: a retry is counted once.
+func TestIntegrationBuildRetryIsRecordedOnce(t *testing.T) {
+	builder := isolatedBuilder(t)
+	builder.verilator = fakeVerilator(t, 1)
+	runner := NewRunner(loadRepositoryManifest(t), builder)
+
+	first := runOnce(t, runner, "sha_single", 1, nil)
+	if first.Status != StatusPass {
+		t.Fatalf("first run: status %q, want pass (%s)", first.Status, first.FailureMessage)
+	}
+	if first.BuildRetries != 1 {
+		t.Errorf("first run: BuildRetries = %d, want 1", first.BuildRetries)
+	}
+	logData, err := os.ReadFile(first.LogPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(logData), "compile run 1 of 2 failed") ||
+		!strings.Contains(string(logData), "simulated transient compile failure") {
+		t.Errorf("log of the first run does not show the failed compile run:\n%s", logData)
+	}
+
+	second := runOnce(t, runner, "sha_single", 2, nil)
+	if second.BuildRetries != 0 || !second.ModelReused {
+		t.Errorf("second run: BuildRetries=%d ModelReused=%t, want 0 and true", second.BuildRetries, second.ModelReused)
+	}
+}
+
+// A model that cannot be built is a result, not a crash: the job is recorded
+// as an error with the retry count and a log.
+func TestIntegrationBuildFailureIsAnErrorResult(t *testing.T) {
+	builder := isolatedBuilder(t)
+	builder.verilator = fakeVerilator(t, 100)
+	runner := NewRunner(loadRepositoryManifest(t), builder)
+
+	result := runOnce(t, runner, "sha_single", 1, nil)
+	if result.Status != StatusError || result.FailureKind != FailureBuildFailed {
+		t.Fatalf("got status=%q kind=%q, want error and build_failed", result.Status, result.FailureKind)
+	}
+	if result.BuildRetries != 1 {
+		t.Errorf("BuildRetries = %d, want 1", result.BuildRetries)
+	}
+	logData, err := os.ReadFile(result.LogPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(logData), result.FailureMessage) {
+		t.Errorf("log does not contain the failure message %q:\n%s", result.FailureMessage, logData)
+	}
+}
+
+// Several workers that share a build directory and start at the same moment
+// must compile a model once, not once each.
+func TestIntegrationConcurrentBuildsCompileOnce(t *testing.T) {
+	builder := isolatedBuilder(t)
+	builder.verilator = fakeVerilator(t, 0)
+	tb, err := loadRepositoryManifest(t).FindTestbench("sha256")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	const callers = 4
+	models := make([]Model, callers)
+	errs := make([]error, callers)
+	var group sync.WaitGroup
+	for i := 0; i < callers; i++ {
+		group.Add(1)
+		go func(index int) {
+			defer group.Done()
+			models[index], errs[index] = builder.EnsureBuilt(context.Background(), tb)
+		}(i)
+	}
+	group.Wait()
+
+	compiled := 0
+	for i := 0; i < callers; i++ {
+		if errs[i] != nil {
+			t.Fatalf("caller %d: %v", i, errs[i])
+		}
+		if !models[i].Reused {
+			compiled++
+		}
+		if !fileExists(models[i].Binary) {
+			t.Errorf("caller %d: no binary at %s", i, models[i].Binary)
+		}
+	}
+	if compiled != 1 {
+		t.Errorf("%d of %d callers compiled the model, want exactly 1", compiled, callers)
+	}
+}

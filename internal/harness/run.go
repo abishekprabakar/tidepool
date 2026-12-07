@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 )
@@ -16,6 +17,9 @@ import (
 const (
 	StatusPass = "pass"
 	StatusFail = "fail"
+	// StatusError means the run says nothing about the design, because the
+	// simulation never started: the model could not be built.
+	StatusError = "error"
 )
 
 // Failure kinds the harness itself assigns. Other kinds come from the
@@ -24,6 +28,7 @@ const (
 	FailureSimCrash    = "sim_crash"    // the simulator was killed by a signal
 	FailureWallTimeout = "wall_timeout" // the wall-clock limit expired
 	FailureUnknown     = "unknown"      // failed without saying why
+	FailureBuildFailed = "build_failed" // the model could not be compiled
 )
 
 // Exit codes of a testbench binary. They mirror tb/common/tb_util.h.
@@ -32,6 +37,10 @@ const (
 	exitTestFailed = 1
 	exitUsage      = 2
 )
+
+// buildLogTailLines is how many trailing lines of a failed compile log are
+// copied into the job's log.
+const buildLogTailLines = 40
 
 // Runner runs single tests.
 type Runner struct {
@@ -71,7 +80,7 @@ type Result struct {
 	Seed        uint64 `json:"seed"`
 	CycleBudget uint64 `json:"cycle_budget"`
 
-	Status         string `json:"status"`                    // "pass" or "fail"
+	Status         string `json:"status"`                    // "pass", "fail" or "error"
 	FailureKind    string `json:"failure_kind,omitempty"`    // what was observed, e.g. "cpu_trap"
 	FailureMessage string `json:"failure_message,omitempty"` // first "%Error" line of the log
 
@@ -82,9 +91,20 @@ type Result struct {
 	WallSeconds float64 `json:"wall_seconds"` // time spent running the simulator
 	LogPath     string  `json:"log_path"`
 
-	ModelFingerprint string  `json:"model_fingerprint"`
-	ModelReused      bool    `json:"model_reused"`
-	BuildSeconds     float64 `json:"build_seconds"`
+	ModelFingerprint string `json:"model_fingerprint"`
+	// ModelReused is true when the model already existed, so this run did
+	// not compile anything.
+	ModelReused bool `json:"model_reused"`
+	// BuildSeconds is the time this run spent compiling the model.
+	BuildSeconds float64 `json:"build_seconds"`
+	// BuildWaitSeconds is the time this run spent waiting while another
+	// process compiled the model.
+	BuildWaitSeconds float64 `json:"build_wait_seconds"`
+	// BuildRetries counts compile runs that failed and were run again while
+	// building the model for this run. It is recorded so that an unreliable
+	// compile step shows up in the results instead of being hidden by the
+	// retry. Only the run that did the compiling reports it.
+	BuildRetries int `json:"build_retries"`
 
 	// Fault is the ground truth about fault injection for this run. The log
 	// does not mention it; triage only ever sees what a real failure would
@@ -94,9 +114,10 @@ type Result struct {
 
 // Run builds the model if necessary and runs one test on it.
 //
-// A test that fails is reported through Result.Status with a nil error. A
-// non-nil error means the run could not be carried out at all: unknown test,
-// build failure, simulator binary that will not start, or a cancelled context.
+// A test that fails is reported through Result.Status with a nil error, and
+// so is a model that cannot be built (status "error"). A non-nil error means
+// the run could not be carried out at all: unknown test, simulator binary
+// that will not start, or a cancelled context.
 func (r *Runner) Run(ctx context.Context, request RunRequest) (Result, error) {
 	tb, test, err := r.Manifest.FindTest(request.Test)
 	if err != nil {
@@ -106,43 +127,21 @@ func (r *Runner) Run(ctx context.Context, request RunRequest) (Result, error) {
 		return Result{}, errors.New("run request has no log path")
 	}
 
-	model, err := r.Builder.EnsureBuilt(ctx, tb)
-	if err != nil {
-		return Result{}, err
+	result := Result{
+		Test:        test.Name,
+		Testbench:   tb.Name,
+		Seed:        request.Seed,
+		CycleBudget: test.CycleBudget,
+		LogPath:     request.LogPath,
 	}
-
-	cycleBudget := test.CycleBudget
 	if request.CycleBudget != 0 {
-		cycleBudget = request.CycleBudget
+		result.CycleBudget = request.CycleBudget
 	}
-
-	var fault FaultDecision
 	if request.Faults != nil {
-		fault, err = request.Faults.Decide(tb, test.Name, request.Seed, r.RandomFloat)
+		result.Fault, err = request.Faults.Decide(tb, test.Name, request.Seed, r.RandomFloat)
 		if err != nil {
 			return Result{}, err
 		}
-	}
-
-	result := Result{
-		Test:             test.Name,
-		Testbench:        tb.Name,
-		Seed:             request.Seed,
-		CycleBudget:      cycleBudget,
-		LogPath:          request.LogPath,
-		ModelFingerprint: model.Fingerprint,
-		ModelReused:      model.Reused,
-		BuildSeconds:     model.BuildSeconds,
-		Fault:            fault,
-	}
-
-	args := []string{
-		"--test", test.Name,
-		"--seed", strconv.FormatUint(request.Seed, 10),
-		"--cycle-budget", strconv.FormatUint(cycleBudget, 10),
-	}
-	if fault.Fired {
-		args = append(args, "--inject", fault.Kind)
 	}
 
 	if err := os.MkdirAll(filepath.Dir(request.LogPath), 0o755); err != nil {
@@ -154,10 +153,101 @@ func (r *Runner) Run(ctx context.Context, request RunRequest) (Result, error) {
 	}
 	defer logFile.Close()
 
-	fmt.Fprintf(logFile, "[harness] test=%s seed=%d testbench=%s model=%s\n",
-		test.Name, request.Seed, tb.Name, model.Fingerprint[:16])
-	fmt.Fprintf(logFile, "[harness] simulator: %s\n", model.SimulatorVersion)
+	fmt.Fprintf(logFile, "[harness] test=%s seed=%d testbench=%s\n", test.Name, request.Seed, tb.Name)
+	fmt.Fprintf(logFile, "[harness] simulator: %s\n", r.Builder.SimulatorVersion())
 	fmt.Fprintf(logFile, "[harness] started %s\n", time.Now().UTC().Format(time.RFC3339))
+
+	model, err := r.Builder.EnsureBuilt(ctx, tb)
+	if err != nil {
+		var buildErr *BuildError
+		if !errors.As(err, &buildErr) {
+			return Result{}, err
+		}
+		recordBuildFailure(&result, logFile, buildErr)
+		return finishLog(result, logFile)
+	}
+	recordModel(&result, logFile, model)
+
+	if err := simulate(ctx, tb, model, &result, logFile); err != nil {
+		return Result{}, err
+	}
+	return finishLog(result, logFile)
+}
+
+// recordModel copies what the build step reported into the result and the
+// log. A compile run that failed and was retried is written down in both
+// places, so the retry does not hide it.
+func recordModel(result *Result, logFile *os.File, model Model) {
+	result.ModelFingerprint = model.Fingerprint
+	result.ModelReused = model.Reused
+	result.BuildSeconds = model.BuildSeconds
+	result.BuildWaitSeconds = model.WaitSeconds
+	result.BuildRetries = model.BuildRetries()
+
+	switch {
+	case !model.Reused:
+		fmt.Fprintf(logFile, "[harness] model=%s built in %.1fs, compile runs: %d\n",
+			model.Fingerprint[:16], model.BuildSeconds, model.BuildAttempts)
+	case model.WaitSeconds > 0:
+		fmt.Fprintf(logFile, "[harness] model=%s built by another process, waited %.1fs\n",
+			model.Fingerprint[:16], model.WaitSeconds)
+	default:
+		fmt.Fprintf(logFile, "[harness] model=%s already built\n", model.Fingerprint[:16])
+	}
+	quoteFailedBuildLogs(logFile, model.FailedBuildLogs, model.BuildAttempts)
+}
+
+// recordBuildFailure turns a failed build into an error result.
+func recordBuildFailure(result *Result, logFile *os.File, buildErr *BuildError) {
+	result.Status = StatusError
+	result.FailureKind = FailureBuildFailed
+	result.BuildRetries = buildErr.Retries()
+
+	quoteFailedBuildLogs(logFile, buildErr.FailedLogs, buildErr.Attempts)
+
+	// Prefer the compiler's own error line as the reason: it names the file
+	// and line, which is what groups build failures usefully in triage.
+	reason := firstLine(buildErr.Err.Error())
+	if len(buildErr.FailedLogs) > 0 {
+		lastLog := buildErr.FailedLogs[len(buildErr.FailedLogs)-1]
+		compilerError := firstErrorLine(lastLines(lastLog, buildLogTailLines))
+		if compilerError != "" {
+			reason = compilerError
+		}
+	}
+	when := fmt.Sprintf("after %d compile runs", buildErr.Attempts)
+	if buildErr.Attempts == 0 {
+		when = "before compiling"
+	}
+	result.FailureMessage = fmt.Sprintf("%s: [harness] model build failed for testbench %s %s: %s",
+		errorPrefix, buildErr.Testbench, when, reason)
+	fmt.Fprintln(logFile, result.FailureMessage)
+}
+
+// quoteFailedBuildLogs copies the end of each failed compile log into the
+// job's log. Every line gets a prefix, so an error line from the compiler is
+// not mistaken for an error of this run.
+func quoteFailedBuildLogs(logFile *os.File, failedLogs []string, attempts int) {
+	for index, path := range failedLogs {
+		fmt.Fprintf(logFile, "[harness] compile run %d of %d failed; the end of its log:\n", index+1, attempts)
+		tail := lastLines(path, buildLogTailLines)
+		for _, line := range strings.Split(tail, "\n") {
+			fmt.Fprintf(logFile, "[harness]   | %s\n", line)
+		}
+	}
+}
+
+// simulate runs the simulator binary for one test and fills in the outcome
+// fields of result.
+func simulate(ctx context.Context, tb Testbench, model Model, result *Result, logFile *os.File) error {
+	args := []string{
+		"--test", result.Test,
+		"--seed", strconv.FormatUint(result.Seed, 10),
+		"--cycle-budget", strconv.FormatUint(result.CycleBudget, 10),
+	}
+	if result.Fault.Fired {
+		args = append(args, "--inject", result.Fault.Kind)
+	}
 
 	// The wall-clock limit catches anything the testbench's own cycle
 	// watchdog cannot, such as a simulator stuck inside a single cycle.
@@ -176,13 +266,13 @@ func (r *Runner) Run(ctx context.Context, request RunRequest) (Result, error) {
 	// If the caller cancelled, the simulator was killed on purpose and there
 	// is no meaningful result.
 	if ctx.Err() != nil {
-		return Result{}, fmt.Errorf("run of %s seed %d cancelled: %w", test.Name, request.Seed, ctx.Err())
+		return fmt.Errorf("run of %s seed %d cancelled: %w", result.Test, result.Seed, ctx.Err())
 	}
 
 	wallTimedOut := errors.Is(runContext.Err(), context.DeadlineExceeded)
 	exitCode, signalName, err := exitStatus(runErr)
 	if err != nil {
-		return Result{}, fmt.Errorf("start simulator %s: %w", model.Binary, err)
+		return fmt.Errorf("start simulator %s: %w", model.Binary, err)
 	}
 	result.ExitCode = exitCode
 	result.Signal = signalName
@@ -198,19 +288,19 @@ func (r *Runner) Run(ctx context.Context, request RunRequest) (Result, error) {
 	}
 
 	if err := logFile.Sync(); err != nil {
-		return Result{}, fmt.Errorf("flush log: %w", err)
+		return fmt.Errorf("flush log: %w", err)
 	}
-	logData, err := os.ReadFile(request.LogPath)
+	logData, err := os.ReadFile(result.LogPath)
 	if err != nil {
-		return Result{}, fmt.Errorf("read log back: %w", err)
+		return fmt.Errorf("read log back: %w", err)
 	}
 	logText := string(logData)
 	summary := parseTBResult(logText)
 	result.Cycles = summary.Cycles
 
 	if exitCode == exitUsage && signalName == "" {
-		return Result{}, fmt.Errorf("testbench rejected the run of %s seed %d:\n%s",
-			test.Name, request.Seed, lastLines(request.LogPath, 5))
+		return fmt.Errorf("testbench rejected the run of %s seed %d:\n%s",
+			result.Test, result.Seed, lastLines(result.LogPath, 5))
 	}
 
 	// A pass needs two things that agree: exit code 0 and a TB_RESULT line
@@ -219,32 +309,43 @@ func (r *Runner) Run(ctx context.Context, request RunRequest) (Result, error) {
 	passed := exitCode == exitPass && summary.Found && summary.Status == StatusPass
 	if passed {
 		result.Status = StatusPass
-	} else {
-		result.Status = StatusFail
-		result.FailureMessage = firstErrorLine(logText)
-		switch {
-		case wallTimedOut:
-			result.FailureKind = FailureWallTimeout
-		case signalName != "":
-			result.FailureKind = FailureSimCrash
-		case summary.Reason != "":
-			result.FailureKind = summary.Reason
-		default:
-			result.FailureKind = FailureUnknown
-		}
-		if result.FailureMessage == "" {
-			result.FailureMessage = fmt.Sprintf("%s: [harness] simulator exited with code %d without an error message",
-				errorPrefix, exitCode)
-			fmt.Fprintln(logFile, result.FailureMessage)
-		}
+		return nil
 	}
 
+	result.Status = StatusFail
+	result.FailureMessage = firstErrorLine(logText)
+	switch {
+	case wallTimedOut:
+		result.FailureKind = FailureWallTimeout
+	case signalName != "":
+		result.FailureKind = FailureSimCrash
+	case summary.Reason != "":
+		result.FailureKind = summary.Reason
+	default:
+		result.FailureKind = FailureUnknown
+	}
+	if result.FailureMessage == "" {
+		result.FailureMessage = fmt.Sprintf("%s: [harness] simulator exited with code %d without an error message",
+			errorPrefix, exitCode)
+		fmt.Fprintln(logFile, result.FailureMessage)
+	}
+	return nil
+}
+
+// finishLog writes the log's last line and closes the file.
+func finishLog(result Result, logFile *os.File) (Result, error) {
 	fmt.Fprintf(logFile, "[harness] finished %s status=%s exit_code=%d wall=%.3fs\n",
-		time.Now().UTC().Format(time.RFC3339), result.Status, exitCode, result.WallSeconds)
+		time.Now().UTC().Format(time.RFC3339), result.Status, result.ExitCode, result.WallSeconds)
 	if err := logFile.Close(); err != nil {
 		return Result{}, fmt.Errorf("close log: %w", err)
 	}
 	return result, nil
+}
+
+// firstLine returns text up to its first line break.
+func firstLine(text string) string {
+	line, _, _ := strings.Cut(text, "\n")
+	return line
 }
 
 // exitStatus turns the error from exec.Cmd.Run into an exit code and, if the
