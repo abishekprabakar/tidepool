@@ -31,22 +31,18 @@ func TestSecondsAddsMinutesToALongDuration(t *testing.T) {
 
 func TestMachineDescriptionSaysWhenThePowerSourceIsNotKnown(t *testing.T) {
 	machine := Environment{CPU: "Apple M5", Cores: 10, MemoryGB: "16", OS: "macOS 26.5.1", Docker: "Docker 29.7.2", GoVersion: "go1.27.2"}
-	want := "Apple M5, 10 cores, 16 GB of memory, macOS 26.5.1, power source not recorded. Docker 29.7.2. go1.27.2."
+	want := "Apple M5, 10 cores, 16 GB of memory, macOS 26.5.1, power source not recorded. Docker 29.7.2. go1.27.2. The commit that was measured was not recorded."
 	if got := machine.describe(); got != want {
 		t.Errorf("describe = %q, want %q", got, want)
 	}
 
 	machine.CoreKinds = "4 super and 6 efficiency"
 	machine.Power = "mains"
-	want = "Apple M5, 10 cores (4 super and 6 efficiency), 16 GB of memory, macOS 26.5.1, on mains power. Docker 29.7.2. go1.27.2."
-	if got := machine.describe(); got != want {
-		t.Errorf("describe = %q, want %q", got, want)
-	}
-
 	// The code that was measured is named when it was recorded.
 	machine.Commit = "0123456789ab"
-	if got := machine.describe(); got != want+" tidepool at commit 0123456789ab." {
-		t.Errorf("describe with a commit = %q", got)
+	want = "Apple M5, 10 cores (4 super and 6 efficiency), 16 GB of memory, macOS 26.5.1, on mains power. Docker 29.7.2. go1.27.2. tidepool at commit 0123456789ab."
+	if got := machine.describe(); got != want {
+		t.Errorf("describe = %q, want %q", got, want)
 	}
 }
 

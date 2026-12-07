@@ -11,7 +11,7 @@ about other designs, other simulators or a real compute farm.
 
 ## One regression, four ways
 
-Measured on 2026-12-07. Machine: Apple M5, 10 cores (4 super and 6 efficiency), 16 GB of memory, macOS 26.5.1, on mains power. Docker 29.7.2 with 10 CPUs and 7.7 GB of memory. go1.27.2.
+Measured on 2026-12-07. Machine: Apple M5, 10 cores (4 super and 6 efficiency), 16 GB of memory, macOS 26.5.1, on mains power. Docker 29.7.2 with 10 CPUs and 7.7 GB of memory. go1.27.2. The commit that was measured was not recorded.
 
 The machine was not reserved for the benchmark. What else it was doing, sampled over
 5 seconds just before each measurement started:
@@ -113,7 +113,7 @@ queue. The median wait in (b) is 299.1 s (5.0 min), 51% of the 585.8 s (9.8 min)
 
 ## Priority scheduling
 
-Measured on 2026-12-07. Machine: Apple M5, 10 cores, 16 GB of memory, macOS 26.5.1, power source not recorded. Docker 29.7.2 with 10 CPUs and 7.7 GB of memory. go1.27.2.
+Measured on 2026-12-07. Machine: Apple M5, 10 cores, 16 GB of memory, macOS 26.5.1, power source not recorded. Docker 29.7.2 with 10 CPUs and 7.7 GB of memory. go1.27.2. The commit that was measured was not recorded.
 
 A nightly regression of 500 jobs is submitted to 4 workers. When 100 of its jobs are
 done, a premerge regression of 50 jobs is submitted. Every job simulates for about one
@@ -147,7 +147,7 @@ What the numbers say:
 
 ## Flaky detection against the fault injector's record
 
-Measured on 2026-12-07. Machine: Apple M5, 10 cores (4 super and 6 efficiency), 16 GB of memory, macOS 26.5.1, on battery power. Docker 29.7.2 with 10 CPUs and 7.7 GB of memory. go1.27.2.
+Measured on 2026-12-07. Machine: Apple M5, 10 cores (4 super and 6 efficiency), 16 GB of memory, macOS 26.5.1, on battery power. Docker 29.7.2 with 10 CPUs and 7.7 GB of memory. go1.27.2. The commit that was measured was not recorded.
 
 3 regressions of 2,000 short jobs each, 6,000 jobs in all, with fault injection: 6% of the
 jobs are made to fail on every run, and 2% are made to fail on each run with

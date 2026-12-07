@@ -127,6 +127,8 @@ func (e Environment) describe() string {
 	text := fmt.Sprintf("%s. %s. %s.", machine, e.Docker, e.GoVersion)
 	if e.Commit != "" {
 		text += fmt.Sprintf(" tidepool at commit %s.", e.Commit)
+	} else {
+		text += " The commit that was measured was not recorded."
 	}
 	return text
 }

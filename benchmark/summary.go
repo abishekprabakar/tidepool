@@ -63,6 +63,11 @@ func readmeSummary(baseline BaselineFile, haveBaseline bool, repetitions []Tidep
 		first.Environment.MeasuredAt, first.Environment.CPU, first.Environment.Cores, len(repetitions))
 	fmt.Fprintf(&text, "(a) was run %s. What the machine was doing at the time, where the time went, and\n", times(len(baseline.Runs)))
 	fmt.Fprintln(&text, "why (b) is not four times faster are in [benchmark/RESULTS.md](benchmark/RESULTS.md).")
+	if first.Environment.Commit != "" {
+		fmt.Fprintf(&text, "The code measured was commit %s.\n", first.Environment.Commit)
+	} else {
+		fmt.Fprintln(&text, "The commit that was measured was not recorded.")
+	}
 	return text.String()
 }
 
