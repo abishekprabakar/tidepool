@@ -8,3 +8,7 @@
 # local-only fault configs and scratch files
 *.local.yaml
 .DS_Store
+
+# the benchmark's editable copy of the sources
+/benchmark/_work/
+/benchmark/RESULTS.md.new

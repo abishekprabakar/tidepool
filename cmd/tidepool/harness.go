@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/abishekprabakar/tidepool/internal/harness"
 )
@@ -316,6 +317,8 @@ func harnessSweep(ctx context.Context, args []string, stdout io.Writer, stderr i
 	failuresByKind := make(map[string]int)
 	jobsByFaultClass := make(map[string]int)
 	var totalWallSeconds float64
+	var totalBuildSeconds float64
+	sweepStarted := time.Now()
 
 	for _, test := range tests {
 		for offset := uint64(0); offset < *seedCount; offset++ {
@@ -341,6 +344,7 @@ func harnessSweep(ctx context.Context, args []string, stdout io.Writer, stderr i
 			}
 
 			totalWallSeconds += result.WallSeconds
+			totalBuildSeconds += result.BuildSeconds
 			buildRetries += result.BuildRetries
 			if result.Fault.Class != "" {
 				jobsByFaultClass[result.Fault.Class]++
@@ -366,11 +370,21 @@ func harnessSweep(ctx context.Context, args []string, stdout io.Writer, stderr i
 	printCounts(stdout, "failures by kind", failuresByKind)
 	printCounts(stdout, "jobs selected for fault injection, by class", jobsByFaultClass)
 
+	// One line for programs to read: the benchmark uses the sweep as its
+	// sequential baseline. wall_seconds is everything from the first job to
+	// the last, including compiling the models.
+	fmt.Fprintf(stdout, "%s jobs=%d passed=%d failed=%d wall_seconds=%.3f simulation_seconds=%.3f build_seconds=%.3f\n",
+		sweepResultPrefix, passed+failed, passed, failed,
+		time.Since(sweepStarted).Seconds(), totalWallSeconds, totalBuildSeconds)
+
 	if failed > 0 {
 		return exitFailed
 	}
 	return exitOK
 }
+
+// sweepResultPrefix starts the machine-readable last line of a sweep.
+const sweepResultPrefix = "SWEEP_RESULT"
 
 // printCounts prints a map of counters in a stable order.
 func printCounts(stdout io.Writer, title string, counts map[string]int) {

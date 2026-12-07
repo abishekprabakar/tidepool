@@ -19,6 +19,9 @@
 #   TIDEPOOL_RERUNS               reruns of a failing job; 0 switches flaky
 #                                 detection off                 (default 2)
 #   TIDEPOOL_WORKER_IMAGE_DIGEST  digest of the worker image    (set by "make up")
+#   TIDEPOOL_SOURCES              directory that holds dut/ and tb/; the
+#                                 benchmark points it at a copy it may edit
+#                                                               (default .)
 #
 # Services in the "tools" profile are not started by "up"; they are run on
 # demand with "docker compose run".
@@ -63,7 +66,7 @@ services:
     ports:
       - "127.0.0.1:${TIDEPOOL_PORT:-8080}:8080"
     volumes:
-      - ./tb:/work/tb:ro
+      - ${TIDEPOOL_SOURCES:-.}/tb:/work/tb:ro
       - logstore:/var/lib/tidepool/logs
     healthcheck:
       test: ["CMD", "tidepool", "ping", "--coordinator", "http://localhost:8080"]
@@ -90,8 +93,8 @@ services:
     deploy:
       replicas: ${TIDEPOOL_WORKERS:-4}
     volumes:
-      - ./dut:/work/dut:ro
-      - ./tb:/work/tb:ro
+      - ${TIDEPOOL_SOURCES:-.}/dut:/work/dut:ro
+      - ${TIDEPOOL_SOURCES:-.}/tb:/work/tb:ro
       - model-cache:/build
 
   # The command-line client, for machines without Go:
@@ -112,8 +115,8 @@ services:
     image: tidepool-worker:dev
     entrypoint: ["tidepool", "harness"]
     volumes:
-      - ./dut:/work/dut:ro
-      - ./tb:/work/tb:ro
+      - ${TIDEPOOL_SOURCES:-.}/dut:/work/dut:ro
+      - ${TIDEPOOL_SOURCES:-.}/tb:/work/tb:ro
       - ./configs:/work/configs:ro
       - model-cache:/build
       - harness-out:/out

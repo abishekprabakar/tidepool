@@ -22,9 +22,18 @@
 #   make test-container  the whole suite inside the dev image, with Postgres
 #   make e2e             start a separate stack, kill a worker mid-regression,
 #                        check every job finished exactly once
-#   make measure-priority  measure a premerge regression arriving during a
-#                        nightly one, with priorities on and off; writes
-#                        benchmark/RESULTS.md (about twenty minutes)
+#
+# Measurements. Each starts a stack of its own, wants an otherwise idle
+# machine, and rewrites benchmark/RESULTS.md:
+#   make benchmark           a 2,000-job regression run sequentially, on four
+#                            workers with a cold cache, and with a warm cache
+#                            after an RTL edit (about an hour and a half)
+#   make benchmark-priority  a premerge regression arriving during a nightly
+#                            one, with priorities on and off (twenty minutes)
+#   make benchmark-flaky     flaky detection compared with what the fault
+#                            injector did (a few minutes)
+#   make benchmark-report    rewrite benchmark/RESULTS.md from the raw results
+#                            in benchmark/results/, without measuring anything
 #
 # The harness alone, without a coordinator:
 #   make harness-list    list the tests
@@ -58,8 +67,9 @@ WORKER_IMAGE = tidepool-worker:dev
 FAULT_FLAG  = $(if $(FAULTS),--faults $(FAULTS),)
 BUDGET_FLAG = $(if $(CYCLE_BUDGET),--cycle-budget $(CYCLE_BUDGET),)
 
-.PHONY: up submit status triage tests job verify logs down reset measure-priority \
+.PHONY: up submit status triage tests job verify logs down reset \
         test test-db test-container e2e \
+        benchmark benchmark-priority benchmark-flaky benchmark-report \
         harness-list harness-run harness-sweep \
         build image check-dut clean
 
@@ -85,11 +95,6 @@ tests:
 
 job:
 	$(CLI) job $(ID)
-
-# Measures a premerge regression arriving in the middle of a nightly one, with
-# priorities on and off, on a stack of its own. About twenty minutes. Needs Go.
-measure-priority:
-	sh benchmark/priority.sh
 
 verify:
 	$(CLI) verify $(ID)
@@ -123,6 +128,21 @@ test-container:
 
 e2e:
 	TIDEPOOL_E2E=1 go test -count=1 -v -timeout 30m ./test/e2e/
+
+# The measurements behind benchmark/RESULTS.md. They need Go as well as
+# Docker; the scripts say what each one does.
+benchmark:
+	sh benchmark/run.sh
+
+benchmark-priority:
+	sh benchmark/priority.sh
+
+benchmark-flaky:
+	sh benchmark/flaky.sh
+
+benchmark-report:
+	go run ./benchmark report --results benchmark/results > benchmark/RESULTS.md.new
+	mv benchmark/RESULTS.md.new benchmark/RESULTS.md
 
 harness-list:
 	$(HARNESS) list
