@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/abishekprabakar/tidepool/internal/dashboard"
 	"github.com/abishekprabakar/tidepool/internal/harness"
 	"github.com/abishekprabakar/tidepool/internal/logstore"
 	"github.com/abishekprabakar/tidepool/internal/store"
@@ -86,6 +87,9 @@ type Server struct {
 	config       Config
 	logger       *slog.Logger
 
+	// dashboard renders the web pages.
+	dashboard *dashboard.Dashboard
+
 	// now is the clock for every lease decision. Tests replace it.
 	now func() time.Time
 	// random decides which cache hits are audited. It returns values in
@@ -99,12 +103,17 @@ func New(jobStore *store.Store, logs *logstore.Store, loadManifest ManifestLoade
 	if err := config.validate(); err != nil {
 		return nil, fmt.Errorf("coordinator config: %w", err)
 	}
+	pages, err := dashboard.New(jobStore, logs, logger, time.Now)
+	if err != nil {
+		return nil, err
+	}
 	return &Server{
 		store:        jobStore,
 		logs:         logs,
 		loadManifest: loadManifest,
 		config:       config,
 		logger:       logger,
+		dashboard:    pages,
 		now:          time.Now,
 		random:       rand.Float64,
 	}, nil
@@ -114,6 +123,7 @@ func New(jobStore *store.Store, logs *logstore.Store, loadManifest ManifestLoade
 // to step past a lease's expiry without waiting.
 func (s *Server) SetClock(now func() time.Time) {
 	s.now = now
+	s.dashboard.SetClock(now)
 }
 
 // SetRandom replaces the source of randomness for cache audits. It is meant
@@ -125,6 +135,9 @@ func (s *Server) SetRandom(random func() float64) {
 // Handler returns the HTTP routes.
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
+	// The web pages, for people.
+	s.dashboard.Register(mux)
+
 	mux.HandleFunc("GET /healthz", s.handleHealth)
 	mux.HandleFunc("GET /metrics", s.handlePrometheus)
 	mux.HandleFunc("GET /api/v1/info", s.handleInfo)

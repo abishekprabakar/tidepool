@@ -1,0 +1,200 @@
+{{define "title"}}{{.Status.Name}}{{end}}
+
+{{define "content"}}
+<nav class="crumbs" aria-label="Breadcrumb">
+  <a href="/">Regressions</a><span class="crumb-sep">/</span><span>#{{.Status.ID}}</span>
+</nav>
+<div{{if .LiveURL}} data-live-url="{{.LiveURL}}"{{end}}>
+{{template "live" .}}
+</div>
+{{end}}
+
+{{define "live"}}
+<div class="page-head">
+  <h1>{{.Status.Name}}</h1>
+  <div class="page-meta">
+    {{template "status" (outcome .Status)}}
+    <span class="tag">{{.Status.Priority}}</span>
+    <span class="muted">submitted {{time .Status.SubmittedAt}}</span>
+  </div>
+</div>
+
+<section class="progress" aria-label="Progress">
+  {{template "bar" .Bar}}
+  <ul class="legend">
+  {{range .Bar}}
+    <li>{{template "icon" .Kind}}<span class="legend-label">{{.Label}}</span><span class="legend-count">{{count .Count}}</span></li>
+  {{end}}
+  </ul>
+</section>
+
+{{template "tiles" .Tiles}}
+
+<section>
+  <h2>Retries and checks</h2>
+  {{template "tiles" .Health}}
+</section>
+
+<section>
+  <h2>Where the time went</h2>
+  <div class="table-wrap">
+  <table class="table">
+    <thead>
+      <tr>
+        <th>Per job</th>
+        <th class="num">Median</th>
+        <th class="num">95th percentile</th>
+        <th class="num">Longest</th>
+        <th class="num">Sum over jobs</th>
+      </tr>
+    </thead>
+    <tbody>
+    {{range .Timings}}
+      <tr>
+        <td>{{.Label}}<span class="cell-note">{{.Note}}</span></td>
+        <td class="num">{{duration .Median}}</td>
+        <td class="num">{{duration .P95}}</td>
+        <td class="num">{{duration .Max}}</td>
+        <td class="num">{{duration .Total}}</td>
+      </tr>
+    {{end}}
+    </tbody>
+  </table>
+  </div>
+</section>
+
+<section>
+  <h2>Failures by cause</h2>
+  {{if not .Groups}}
+  <p class="quiet">No job has failed.</p>
+  {{else}}
+  <div class="table-wrap">
+  <table class="table">
+    <thead>
+      <tr>
+        <th>Signature</th>
+        <th>Kind</th>
+        <th class="col-count">Jobs</th>
+        <th>Verdicts</th>
+        <th>Message, with the variable parts removed</th>
+        <th>Example</th>
+      </tr>
+    </thead>
+    <tbody>
+    {{range .Groups}}
+      <tr>
+        <td class="mono"><a href="{{.JobsURL}}" title="Show the jobs with this signature">{{.Signature}}</a></td>
+        <td class="mono">{{.FailureKind}}</td>
+        <td class="col-count">
+          <span class="count-figure">{{count .Jobs}}</span>
+          <svg class="meter" role="img" aria-label="{{count .Jobs}} jobs"><rect class="meter-fill" x="0" y="0" width="{{printf "%.2f" .Share}}%" height="100%" rx="2"/></svg>
+        </td>
+        <td class="nowrap">
+          {{- if .Failed}}<span class="split">{{template "icon" "fail"}}{{count .Failed}} failed</span>{{end -}}
+          {{- if .Flaky}}<span class="split">{{template "icon" "flaky"}}{{count .Flaky}} flaky</span>{{end -}}
+          {{- if .Errors}}<span class="split">{{template "icon" "error"}}{{count .Errors}} errors</span>{{end -}}
+        </td>
+        <td class="mono message" title="{{.ExampleMessage}}">{{.NormalizedMessage}}</td>
+        <td class="nowrap"><a href="/jobs/{{.ExampleJobID}}">job {{.ExampleJobID}}</a></td>
+      </tr>
+    {{end}}
+    </tbody>
+  </table>
+  </div>
+  {{if .MoreGroups}}<p class="quiet">{{count .MoreGroups}} more, smaller groups are not shown; <code>tidepool triage {{.Status.ID}}</code> lists them all.</p>{{end}}
+  {{end}}
+</section>
+
+<section>
+  <h2>Tests</h2>
+  {{if not .Tests}}
+  <p class="quiet">No job has finished yet.</p>
+  {{else}}
+  <div class="table-wrap">
+  <table class="table">
+    <thead>
+      <tr>
+        <th>Test</th>
+        <th class="num">Runs</th>
+        <th class="num">Passed</th>
+        <th class="num">Failed</th>
+        <th class="num">Flaky</th>
+        <th class="num">Flaky rate</th>
+        <th class="num">Errors</th>
+        <th class="num">Cache hits</th>
+      </tr>
+    </thead>
+    <tbody>
+    {{range .Tests}}
+      <tr>
+        <td class="mono">{{.Test}}</td>
+        <td class="num">{{count .Runs}}</td>
+        <td class="num">{{count .Passed}}</td>
+        <td class="num">{{template "zero" .Failed}}</td>
+        <td class="num">{{template "zero" .Flaky}}</td>
+        <td class="num">{{if .Flaky}}{{percent .FlakyRate}}{{else}}<span class="dim">{{percent .FlakyRate}}</span>{{end}}</td>
+        <td class="num">{{template "zero" .Errors}}</td>
+        <td class="num">{{count .CacheHits}}</td>
+      </tr>
+    {{end}}
+    </tbody>
+  </table>
+  </div>
+  {{end}}
+</section>
+
+<section>
+  <h2 id="jobs">Jobs</h2>
+  <nav class="tabs" aria-label="Filter jobs">
+  {{range .Tabs}}
+    <a href="{{.URL}}"{{if .Active}} aria-current="true"{{end}}>{{.Label}}<span class="tab-count">{{count .Count}}</span></a>
+  {{end}}
+  </nav>
+  {{if .Signature}}
+  <p class="filter-note">Only jobs with failure signature <span class="mono">{{.Signature}}</span>.
+    <a href="/regressions/{{.Status.ID}}#jobs">Show all jobs</a></p>
+  {{end}}
+  {{if not .Jobs}}
+  <p class="quiet">No jobs here.</p>
+  {{else}}
+  <div class="table-wrap">
+  <table class="table">
+    <thead>
+      <tr>
+        <th class="num">Job</th>
+        <th>Test</th>
+        <th class="num">Seed</th>
+        <th>Verdict</th>
+        <th class="num">Runs</th>
+        <th>Cache</th>
+        <th class="num">Queue wait</th>
+        <th class="num">Simulation</th>
+        <th>Worker</th>
+      </tr>
+    </thead>
+    <tbody>
+    {{range .Jobs}}
+      <tr>
+        <td class="num mono"><a href="/jobs/{{.ID}}">{{.ID}}</a></td>
+        <td class="mono">{{.Test}}</td>
+        <td class="num mono">{{.Seed}}</td>
+        <td>{{template "status" (jobKind .)}}</td>
+        <td class="num">{{if .Runs}}{{.Runs}}{{else}}<span class="dim">–</span>{{end}}</td>
+        <td>{{if .CacheOutcome}}{{.CacheOutcome}}{{else}}<span class="dim">–</span>{{end}}</td>
+        <td class="num">{{if .Runs}}{{duration .QueueWaitSeconds}}{{else}}<span class="dim">–</span>{{end}}</td>
+        <td class="num">{{if .Runs}}{{duration .SimulationSeconds}}{{else}}<span class="dim">–</span>{{end}}</td>
+        <td class="mono muted"{{if .WorkerID}} title="{{.WorkerID}}"{{end}}>{{if .WorkerID}}{{short .WorkerID}}{{else}}<span class="dim">–</span>{{end}}</td>
+      </tr>
+    {{end}}
+    </tbody>
+  </table>
+  </div>
+  <nav class="pager" aria-label="Pages">
+    <span class="muted">{{count .Pages.First}}–{{count .Pages.Last}} of {{count .Pages.Total}}</span>
+    {{if .Pages.PreviousURL}}<a href="{{.Pages.PreviousURL}}">Previous</a>{{else}}<span class="dim">Previous</span>{{end}}
+    {{if .Pages.NextURL}}<a href="{{.Pages.NextURL}}">Next</a>{{else}}<span class="dim">Next</span>{{end}}
+  </nav>
+  {{end}}
+</section>
+{{if .Status.Finished}}<span data-finished hidden></span>{{end}}
+{{end}}

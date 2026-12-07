@@ -1,0 +1,44 @@
+{{define "title"}}Tests{{end}}
+
+{{define "content"}}
+<div class="page-head">
+  <h1>Tests</h1>
+  <p class="page-note">How each test's jobs ended, over every regression. A run is a job that was actually
+  run and gave a verdict; jobs answered from the cache and jobs that ended in an error are not runs.
+  The flaky rate is flaky runs divided by runs.</p>
+</div>
+{{if not .Tests}}
+<div class="empty"><p class="empty-title">No finished jobs yet</p></div>
+{{else}}
+<div class="table-wrap">
+<table class="table">
+  <thead>
+    <tr>
+      <th>Test</th>
+      <th class="num">Runs</th>
+      <th class="num">Passed</th>
+      <th class="num">Failed</th>
+      <th class="num">Flaky</th>
+      <th class="num">Flaky rate</th>
+      <th class="num">Errors</th>
+      <th class="num">Cache hits</th>
+    </tr>
+  </thead>
+  <tbody>
+  {{range .Tests}}
+    <tr>
+      <td class="mono">{{.Test}}</td>
+      <td class="num">{{count .Runs}}</td>
+      <td class="num">{{count .Passed}}</td>
+      <td class="num">{{template "zero" .Failed}}</td>
+      <td class="num">{{template "zero" .Flaky}}</td>
+      <td class="num">{{if .Flaky}}{{percent .FlakyRate}}{{else}}<span class="dim">{{percent .FlakyRate}}</span>{{end}}</td>
+      <td class="num">{{template "zero" .Errors}}</td>
+      <td class="num">{{count .CacheHits}}</td>
+    </tr>
+  {{end}}
+  </tbody>
+</table>
+</div>
+{{end}}
+{{end}}

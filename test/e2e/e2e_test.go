@@ -14,6 +14,8 @@ package e2e
 import (
 	"context"
 	"fmt"
+	"io"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -46,6 +48,8 @@ type stack struct {
 	// imageDigest is the id of the worker image, handed to the workers the
 	// way "make up" does it. Empty until the image is built.
 	imageDigest string
+	// baseURL is where the coordinator of the stack listens, once it is up.
+	baseURL string
 }
 
 func (s *stack) command(ctx context.Context, args ...string) *exec.Cmd {
@@ -121,7 +125,8 @@ func startStack(t *testing.T) (*stack, *client.Client) {
 	s.run(startContext, "up", "--detach", "--wait")
 
 	address := strings.TrimSpace(s.run(startContext, "port", "coordinator", "8080"))
-	coordinator := client.New("http://" + address)
+	s.baseURL = "http://" + address
+	coordinator := client.New(s.baseURL)
 	if err := coordinator.Ping(startContext); err != nil {
 		t.Fatalf("coordinator at %s: %v", address, err)
 	}
@@ -129,7 +134,7 @@ func startStack(t *testing.T) (*stack, *client.Client) {
 }
 
 func TestKilledWorkerLosesNoJobAndNoJobRunsTwice(t *testing.T) {
-	_, coordinator := startStack(t)
+	s, coordinator := startStack(t)
 	ctx, cancel := context.WithTimeout(context.Background(), regressionTimeout)
 	defer cancel()
 
@@ -222,6 +227,62 @@ func TestKilledWorkerLosesNoJobAndNoJobRunsTwice(t *testing.T) {
 	}
 	t.Logf("results per worker: %v; expired leases: %d; %.1fs from submission to the last result",
 		resultsByWorker, status.ExpiredLeases, status.ElapsedSeconds)
+
+	// The dashboard and the metrics of the same stack show what happened:
+	// the expired lease is counted, and the job's page shows the lease that
+	// expired next to the run that completed.
+	regressionPage := s.fetch(ctx, fmt.Sprintf("/regressions/%d", regressionID))
+	wantTile := fmt.Sprintf(`<dt>Expired leases</dt> <dd class="tile-value">%d</dd>`, status.ExpiredLeases)
+	for _, want := range []string{"e2e worker kill", wantTile, `<span class="legend-count">100</span>`} {
+		if !strings.Contains(regressionPage, want) {
+			t.Errorf("the regression's page does not contain %q", want)
+		}
+	}
+	jobPage := s.fetch(ctx, fmt.Sprintf("/jobs/%d", victimJob))
+	for _, want := range []string{"<span>expired</span>", "<span>pass</span>", "[harness] finished"} {
+		if !strings.Contains(jobPage, want) {
+			t.Errorf("the page of job %d does not contain %q", victimJob, want)
+		}
+	}
+	if index := s.fetch(ctx, "/"); !strings.Contains(index, "e2e worker kill") {
+		t.Errorf("the list of regressions does not name the regression")
+	}
+	metrics := s.fetch(ctx, "/metrics")
+	for _, want := range []string{
+		fmt.Sprintf("tidepool_expired_leases_total %d\n", status.ExpiredLeases),
+		`tidepool_job_verdicts_total{verdict="pass"} 100`,
+	} {
+		if !strings.Contains(metrics, want) {
+			t.Errorf("/metrics does not contain %q", want)
+		}
+	}
+}
+
+// fetch returns the body of a page of the stack's coordinator, with runs of
+// white space collapsed so that markup can be looked for without regard to
+// how it is indented. The page must be served with status 200.
+func (s *stack) fetch(ctx context.Context, path string) string {
+	s.t.Helper()
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, s.baseURL+path, nil)
+	if err != nil {
+		s.t.Fatalf("GET %s: %v", path, err)
+	}
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		s.t.Fatalf("GET %s: %v", path, err)
+	}
+	defer response.Body.Close()
+	body, err := io.ReadAll(response.Body)
+	if err != nil {
+		s.t.Fatalf("GET %s: %v", path, err)
+	}
+	if response.StatusCode != http.StatusOK {
+		s.t.Fatalf("GET %s: status %d\n%s", path, response.StatusCode, body)
+	}
+	if strings.HasPrefix(response.Header.Get("Content-Type"), "text/html") {
+		return strings.Join(strings.Fields(string(body)), " ")
+	}
+	return string(body)
 }
 
 // The result cache with real containers: the second run of a regression is

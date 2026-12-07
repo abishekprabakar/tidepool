@@ -1,0 +1,56 @@
+{{define "title"}}Regressions{{end}}
+
+{{define "content"}}
+<div class="page-head">
+  <h1>Regressions</h1>
+</div>
+<div{{if .LiveURL}} data-live-url="{{.LiveURL}}"{{end}}>
+{{template "live" .}}
+</div>
+{{end}}
+
+{{define "live"}}
+{{if not .Regressions}}
+<div class="empty">
+  <p class="empty-title">No regressions yet</p>
+  <p>Submit one from the command line:</p>
+  <pre class="command">tidepool submit examples/smoke.yaml --wait</pre>
+</div>
+{{else}}
+<div class="table-wrap">
+<table class="table">
+  <thead>
+    <tr>
+      <th class="num">#</th>
+      <th>Name</th>
+      <th>State</th>
+      <th class="col-progress">Progress</th>
+      <th class="num">Failed</th>
+      <th class="num">Flaky</th>
+      <th class="num">Errors</th>
+      <th class="num">Cache hit rate</th>
+      <th class="num">Time</th>
+      <th>Submitted</th>
+    </tr>
+  </thead>
+  <tbody>
+  {{range .Regressions}}
+    <tr>
+      <td class="num mono"><a href="/regressions/{{.Status.ID}}">{{.Status.ID}}</a></td>
+      <td><a class="primary-link" href="/regressions/{{.Status.ID}}">{{.Status.Name}}</a><span class="tag">{{.Status.Priority}}</span></td>
+      <td>{{template "status" (outcome .Status)}}</td>
+      <td class="col-progress"><div class="progress-cell">{{template "bar" .Bar}}<span class="bar-caption">{{count .Status.Done}} of {{count .Status.Jobs}}</span></div></td>
+      <td class="num">{{template "zero" .Status.Failed}}</td>
+      <td class="num">{{template "zero" .Status.Flaky}}</td>
+      <td class="num">{{template "zero" .Status.Errors}}</td>
+      <td class="num">{{.HitRate}}</td>
+      <td class="num">{{duration .Status.ElapsedSeconds}}</td>
+      <td class="muted" title="{{time .Status.SubmittedAt}}">{{ago .Status.SubmittedAt}}</td>
+    </tr>
+  {{end}}
+  </tbody>
+</table>
+</div>
+{{end}}
+{{if not .LiveURL}}<span data-finished hidden></span>{{end}}
+{{end}}

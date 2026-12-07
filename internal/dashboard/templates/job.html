@@ -1,0 +1,101 @@
+{{define "title"}}Job {{.Job.ID}}: {{.Job.Test}} seed {{.Job.Seed}}{{end}}
+
+{{define "content"}}
+<nav class="crumbs" aria-label="Breadcrumb">
+  <a href="/">Regressions</a><span class="crumb-sep">/</span><a href="/regressions/{{.Regression.ID}}">#{{.Regression.ID}} {{.Regression.Name}}</a><span class="crumb-sep">/</span><span>job {{.Job.ID}}</span>
+</nav>
+
+<div class="page-head">
+  <h1><span class="mono">{{.Job.Test}}</span> <span class="title-detail">seed {{.Job.Seed}}</span></h1>
+  <div class="page-meta">
+    {{template "status" (jobKind .Job)}}
+    <span class="muted">queued {{time .Job.QueuedAt}}</span>
+  </div>
+</div>
+
+{{if .Job.FailureMessage}}
+<section class="failure" aria-label="Failure">
+  <div class="failure-head">
+    <span class="mono">{{.Job.FailureKind}}</span>
+    {{if .SignatureURL}}<a class="mono" href="{{.SignatureURL}}" title="Show the jobs of this regression with the same signature">{{.Job.FailureSignature}}</a>{{end}}
+  </div>
+  <pre class="failure-message">{{.Job.FailureMessage}}</pre>
+</section>
+{{end}}
+
+{{template "tiles" .Facts}}
+
+<section>
+  <h2>Runs</h2>
+  {{if not .Runs}}
+  <p class="quiet">No worker has taken this job yet.</p>
+  {{else}}
+  <div class="table-wrap">
+  <table class="table">
+    <thead>
+      <tr>
+        <th class="num">Run</th>
+        <th class="num">Lease</th>
+        <th>Worker</th>
+        <th>Result</th>
+        <th class="num">Cycles</th>
+        <th class="num">Simulation</th>
+        <th class="num">Compile</th>
+        <th class="num">Build retries</th>
+        <th>Cache</th>
+        <th>Log</th>
+      </tr>
+    </thead>
+    <tbody>
+    {{range .Runs}}
+      <tr>
+        <td class="num">{{.Run}}</td>
+        <td class="num">{{.Number}}</td>
+        <td class="mono muted" title="{{.WorkerID}}">{{short .WorkerID}}</td>
+        <td>{{template "status" (attemptKind .Attempt)}}</td>
+        {{if .Result}}
+        <td class="num">{{count64 .Result.Cycles}}</td>
+        <td class="num">{{duration .Result.WallSeconds}}</td>
+        <td class="num">{{if .Result.ModelReused}}<span class="dim">–</span>{{else}}{{duration .Result.BuildSeconds}}{{end}}</td>
+        <td class="num">{{template "zero" .Result.BuildRetries}}</td>
+        {{else}}
+        <td class="num dim">–</td><td class="num dim">–</td><td class="num dim">–</td><td class="num dim">–</td>
+        {{end}}
+        <td>{{if .CacheOutcome}}{{.CacheOutcome}}{{if .CacheStored}}, stored{{end}}{{else}}<span class="dim">–</span>{{end}}</td>
+        <td>{{if .LogURL}}{{if .Shown}}<span class="muted">shown below</span>{{else}}<a href="{{.LogURL}}">show</a>{{end}}{{else}}<span class="dim">–</span>{{end}}</td>
+      </tr>
+    {{end}}
+    </tbody>
+  </table>
+  </div>
+  {{end}}
+</section>
+
+{{if .CacheKey}}
+<section>
+  <h2>Result cache</h2>
+  <dl class="facts">
+    <div><dt>Key</dt><dd class="mono">{{.CacheKey}}</dd></div>
+    <div><dt>Stored under the key</dt>
+      <dd>{{if not .Entry}}nothing{{else if eq .Entry.State "quarantined"}}quarantined: {{.Entry.QuarantineReason}}{{else}}a passing result{{if .Entry.SourceJobID}}, from <a href="/jobs/{{.Entry.SourceJobID}}">job {{.Entry.SourceJobID}}</a>{{end}}{{end}}</dd></div>
+    {{range .CacheInputs}}
+    <div><dt>{{.Name}}</dt><dd{{if .Mono}} class="mono"{{end}}>{{.Value}}</dd></div>
+    {{end}}
+  </dl>
+</section>
+{{end}}
+
+<section>
+  <h2 id="log">Log{{if .LogLines}} <span class="title-detail">of run {{.LogRun}}</span>{{end}}</h2>
+  {{if .LogNote}}<p class="quiet">{{.LogNote}}</p>{{end}}
+  {{if .LogLines}}
+  <div class="log" role="region" aria-label="Log of run {{.LogRun}}" tabindex="0">
+    <table class="log-lines">
+    {{range .LogLines}}
+      <tr{{if .Kind}} class="log-{{.Kind}}"{{end}}><td class="log-number">{{.Number}}</td><td class="log-text">{{.Text}}</td></tr>
+    {{end}}
+    </table>
+  </div>
+  {{end}}
+</section>
+{{end}}

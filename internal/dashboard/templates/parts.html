@@ -1,0 +1,40 @@
+{{/* Pieces shared by the pages. */}}
+
+{{/* icon: a small mark for a status. Every status has its own shape as well
+     as its own colour, so the two never have to be told apart by colour
+     alone. The argument is the status: pass, fail, flaky, error, running,
+     queued or expired. */}}
+{{define "icon"}}<svg class="icon icon-{{.}}" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false">
+{{- if eq . "pass"}}<circle cx="6" cy="6" r="6"/><path class="icon-ink" d="M3.4 6.2l1.8 1.8 3.4-3.7"/>
+{{- else if eq . "fail"}}<circle cx="6" cy="6" r="6"/><path class="icon-ink" d="M4 4l4 4M8 4l-4 4"/>
+{{- else if eq . "flaky"}}<circle class="icon-ring" cx="6" cy="6" r="5"/><path d="M6 1a5 5 0 0 0 0 10z"/>
+{{- else if eq . "error"}}<path d="M6 .8l5.6 10.2H.4z"/><path class="icon-ink" d="M6 4.4v3M6 9.1v.2"/>
+{{- else if eq . "running"}}<circle class="icon-track" cx="6" cy="6" r="5"/><path class="icon-arc" d="M6 1a5 5 0 0 1 5 5"/>
+{{- else if eq . "expired"}}<circle class="icon-ring" cx="6" cy="6" r="5"/><path class="icon-arc" d="M2.6 9.4l6.8-6.8"/>
+{{- else}}<circle class="icon-ring" cx="6" cy="6" r="5"/>
+{{- end}}</svg>{{end}}
+
+{{/* status: the icon with the status written out beside it. */}}
+{{define "status"}}<span class="status">{{template "icon" .}}<span>{{.}}</span></span>{{end}}
+
+{{/* bar: a thin bar split into the parts of a whole. The argument is a list
+     of segments. Each part has a tooltip; the figures themselves are always
+     printed next to the bar by the page. */}}
+{{define "bar"}}<svg class="bar" role="img" aria-label="{{range .}}{{if .Count}}{{.Label}} {{count .Count}}. {{end}}{{end}}">
+{{- range .}}{{if .Count}}<rect class="seg seg-{{.Kind}}" x="{{printf "%.3f" .Start}}%" y="0" width="{{printf "%.3f" .Width}}%" height="100%"><title>{{.Label}}: {{count .Count}}</title></rect>{{end}}{{end -}}
+</svg>{{end}}
+
+{{/* tiles: a row of figures, each with a label and a line of detail. */}}
+{{define "tiles"}}<dl class="tiles">
+{{- range .}}
+  <div class="tile{{if .Alert}} tile-alert{{end}}">
+    <dt>{{.Label}}</dt>
+    <dd class="tile-value">{{.Value}}</dd>
+    {{if .Detail}}<dd class="tile-detail">{{.Detail}}</dd>{{end}}
+  </div>
+{{- end}}
+</dl>{{end}}
+
+{{/* zero: a count, dimmed when it is zero so that the non-zero ones in a
+     column stand out. */}}
+{{define "zero"}}{{if .}}{{count .}}{{else}}<span class="dim">0</span>{{end}}{{end}}
