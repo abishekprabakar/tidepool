@@ -11,8 +11,10 @@
 # every "soc" test and no "sha256" test.
 #
 # cycle_budget is roughly how many clock cycles one job simulates. The defaults
-# give jobs of about one second. Lower them for quick local runs, or pass
-# --cycle-budget on the command line.
+# give jobs of about one second on the machine they were tuned on (the worker
+# image on an Apple M5; about 12.6 million soc cycles or 20 million sha256
+# cycles per second). Lower them for quick local runs, or pass --cycle-budget
+# on the command line or cycle_budget in a regression file.
 #
 # Paths are relative to the repository root.
 
@@ -61,16 +63,16 @@ testbenches:
     tests:
       - name: rand_alu
         description: Arithmetic, logic, shifts and upper-immediate instructions only.
-        cycle_budget: 7000000
+        cycle_budget: 12500000
       - name: rand_mem
         description: Arithmetic mixed with byte, half-word and word loads and stores.
-        cycle_budget: 7000000
+        cycle_budget: 12500000
       - name: rand_branch
         description: Arithmetic mixed with conditional branches, JAL and JALR.
-        cycle_budget: 7000000
+        cycle_budget: 12500000
       - name: rand_mix
         description: All 37 RV32I integer instructions.
-        cycle_budget: 7000000
+        cycle_budget: 12500000
 
   - name: sha256
     description: SHA-256 accelerator alone, random messages checked against a software SHA-256.
@@ -100,13 +102,13 @@ testbenches:
     tests:
       - name: sha_single
         description: Messages of 0 to 55 bytes, which always fit in one block.
-        cycle_budget: 11000000
+        cycle_budget: 20000000
       - name: sha_multi
         description: Messages of up to 1023 bytes, spanning up to 17 blocks.
-        cycle_budget: 11000000
+        cycle_budget: 20000000
       - name: sha_boundary
         description: Message lengths on either side of the padding boundaries.
-        cycle_budget: 11000000
+        cycle_budget: 20000000
       - name: sha_bswap
         description: Little-endian writes with the hardware byte swap (CTRL.BSWAP) enabled.
-        cycle_budget: 11000000
+        cycle_budget: 20000000
