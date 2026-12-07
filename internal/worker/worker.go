@@ -148,7 +148,8 @@ func sleep(ctx context.Context, duration time.Duration) {
 
 // runJob runs one leased job and hands in its result.
 func (w *Worker) runJob(lease *api.Lease) {
-	logger := w.logger.With("job", lease.JobID, "test", lease.Test, "seed", lease.Seed, "attempt", lease.Attempt)
+	logger := w.logger.With("job", lease.JobID, "test", lease.Test, "seed", lease.Seed,
+		"run", lease.Run, "attempt", lease.Attempt)
 	logPath := filepath.Join(w.config.LogDir, fmt.Sprintf("job-%d-attempt-%d.log", lease.JobID, lease.Attempt))
 	defer os.Remove(logPath)
 
@@ -201,7 +202,11 @@ func (w *Worker) runJob(lease *api.Lease) {
 // makes it run the job without the cache. That is always safe: a job that
 // ran without a cache lookup is never stored in the cache.
 func (w *Worker) finishedByCache(lease *api.Lease, logger *slog.Logger) bool {
-	if lease.NoCache || w.config.ImageDigest == "" {
+	// The coordinator is asked even when the answer will be "bypass", for a
+	// regression that does not use the cache or for a rerun: the lookup is
+	// also how the coordinator learns the job's cache key, which it
+	// quarantines if the job turns out to be flaky.
+	if w.config.ImageDigest == "" {
 		return false
 	}
 

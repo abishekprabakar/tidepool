@@ -599,27 +599,6 @@ func TestWorkerWithoutAnImageDigestDoesNotUseTheCache(t *testing.T) {
 	}
 }
 
-// --no-cache: the lease says so, and the worker runs the job without asking.
-func TestWorkerDoesNotAskTheCacheForANoCacheJob(t *testing.T) {
-	lease := testLease(1)
-	lease.NoCache = true
-	coordinator := newFakeCoordinator(lease)
-	coordinator.cacheOutcome = api.CacheHit
-	runner := &fakeRunner{run: passingRun}
-	worker, err := New(testConfig(t), coordinator, runner, quietLogger())
-	if err != nil {
-		t.Fatal(err)
-	}
-	runUntil(t, worker, coordinator.reportReplied)
-
-	if len(coordinator.lookupsSoFar()) != 0 {
-		t.Error("the worker asked the cache for a job of a no-cache regression")
-	}
-	if runner.runCount() != 1 {
-		t.Errorf("the job was run %d times, want 1", runner.runCount())
-	}
-}
-
 // If the cache cannot be asked, the job still gets done: it is run.
 func TestWorkerRunsTheJobWhenTheCacheCannotBeAsked(t *testing.T) {
 	problems := map[string]func(coordinator *fakeCoordinator, runner *fakeRunner){

@@ -78,7 +78,11 @@ func (s *Store) CheckCache(ctx context.Context, jobID int64, token string, envir
 		}
 		response.CacheKey = key
 
-		if job.noCache {
+		// A regression that bypasses the cache, and a rerun of a job that
+		// has already failed, always run. The key is still recorded on the
+		// attempt: if the job turns out to be flaky, that is the key to
+		// quarantine.
+		if job.noCache || job.runs > 0 {
 			response.Outcome = api.CacheBypass
 			return recordCacheCheck(ctx, tx, jobID, token, response.Outcome, key, inputsJSON, now)
 		}
@@ -105,15 +109,17 @@ func (s *Store) CheckCache(ctx context.Context, jobID int64, token string, envir
 	return response, nil
 }
 
-// leasedJob is what CheckCache needs to know about the job and its
-// regression.
+// leasedJob is what CheckCache and CompleteJob need to know about a job and
+// its regression.
 type leasedJob struct {
 	test             string
 	seed             uint64
+	runs             int // runs of the job that already have a result
 	faults           *harness.FaultConfig
 	regressionBudget uint64 // the regression's cycle budget override; 0 for none
 	noCache          bool
 	auditPercent     float64
+	maxReruns        int
 }
 
 // lockLeasedJob locks the job's row if the token is its current lease. It
@@ -125,14 +131,14 @@ func lockLeasedJob(ctx context.Context, tx *sql.Tx, jobID int64, token string) (
 	var regressionBudget int64
 	var faults []byte
 	err := tx.QueryRowContext(ctx, `
-		SELECT jobs.test, jobs.seed, regressions.faults, regressions.cycle_budget,
-		       regressions.no_cache, regressions.cache_audit_percent
+		SELECT jobs.test, jobs.seed, jobs.runs, regressions.faults, regressions.cycle_budget,
+		       regressions.no_cache, regressions.cache_audit_percent, regressions.max_reruns
 		FROM jobs
 		JOIN regressions ON regressions.id = jobs.regression_id
 		WHERE jobs.id = $1 AND jobs.state = 'leased' AND jobs.lease_token = $2
 		FOR UPDATE OF jobs`,
 		jobID, token,
-	).Scan(&job.test, &seed, &faults, &regressionBudget, &job.noCache, &job.auditPercent)
+	).Scan(&job.test, &seed, &job.runs, &faults, &regressionBudget, &job.noCache, &job.auditPercent, &job.maxReruns)
 	if errors.Is(err, sql.ErrNoRows) {
 		return leasedJob{}, sql.ErrNoRows
 	}
@@ -252,7 +258,8 @@ func completeFromCache(ctx context.Context, tx *sql.Tx, jobID int64, token strin
 	result, err := tx.ExecContext(ctx, `
 		UPDATE jobs
 		SET state = 'done', lease_token = '', lease_expires_at = NULL,
-		    status = $3, failure_kind = '', failure_message = '', finished_at = $4
+		    status = $3, failure_kind = '', failure_message = '', finished_at = $4,
+		    runs = runs + 1, from_cache = TRUE
 		WHERE id = $1 AND state = 'leased' AND lease_token = $2`,
 		jobID, token, entry.status, now)
 	if err != nil {
@@ -295,8 +302,17 @@ func expectOneRow(result sql.Result, problem string) error {
 	return nil
 }
 
-// Completion is what happened to the cache when a run's result came in.
+// Completion is what recording a run's result led to.
 type Completion struct {
+	// Run is which run of the job the result was for: 1 for the first.
+	Run int
+	// Rerun is true if the job failed and was put back in the queue to be
+	// run again. Verdict is then empty.
+	Rerun bool
+	// Verdict is the job's final status once it has one: pass, fail, flaky
+	// or error.
+	Verdict string
+
 	// CacheOutcome is the attempt's final cache outcome: miss, audit or
 	// bypass. (A hit never gets here: nothing ran.)
 	CacheOutcome string

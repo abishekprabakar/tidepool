@@ -24,8 +24,12 @@ func newLeaseToken() (string, error) {
 	return hex.EncodeToString(raw[:]), nil
 }
 
-// ClaimJob leases the oldest queued job to a worker until now+leaseDuration.
-// It returns nil, with no error, when the queue is empty.
+// ClaimJob leases the queued job that is first in line to a worker, until
+// now+leaseDuration. It returns nil, with no error, when the queue is empty.
+//
+// First in line is the job with the earliest rank_at; see RankAt for how
+// priority and waiting time go into it. A job that is back in the queue,
+// after an expired lease or for a rerun, keeps its rank and so its place.
 //
 // SKIP LOCKED lets several workers claim at the same moment: each takes a
 // different row instead of waiting for the others or taking the same one.
@@ -39,6 +43,7 @@ func (s *Store) ClaimJob(ctx context.Context, workerID string, now time.Time, le
 	err = s.inTransaction(ctx, func(tx *sql.Tx) error {
 		claimed := api.Lease{Token: token}
 		var seed int64
+		var runsDone int
 		err := tx.QueryRowContext(ctx, `
 			UPDATE jobs
 			SET state = 'leased', lease_token = $1, worker_id = $2,
@@ -46,13 +51,13 @@ func (s *Store) ClaimJob(ctx context.Context, workerID string, now time.Time, le
 			WHERE id = (
 				SELECT id FROM jobs
 				WHERE state = 'queued'
-				ORDER BY id
+				ORDER BY rank_at, id
 				LIMIT 1
 				FOR UPDATE SKIP LOCKED
 			)
-			RETURNING id, regression_id, test, seed, attempts`,
+			RETURNING id, regression_id, test, seed, attempts, runs`,
 			token, workerID, now.Add(leaseDuration),
-		).Scan(&claimed.JobID, &claimed.RegressionID, &claimed.Test, &seed, &claimed.Attempt)
+		).Scan(&claimed.JobID, &claimed.RegressionID, &claimed.Test, &seed, &claimed.Attempt, &runsDone)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil // the queue is empty
 		}
@@ -60,11 +65,12 @@ func (s *Store) ClaimJob(ctx context.Context, workerID string, now time.Time, le
 			return fmt.Errorf("claim job: %w", err)
 		}
 		claimed.Seed = uint64(seed)
+		claimed.Run = runsDone + 1
 
 		_, err = tx.ExecContext(ctx, `
-			INSERT INTO attempts (job_id, number, worker_id, lease_token, leased_at, outcome)
-			VALUES ($1, $2, $3, $4, $5, 'running')`,
-			claimed.JobID, claimed.Attempt, workerID, token, now)
+			INSERT INTO attempts (job_id, number, run, worker_id, lease_token, leased_at, outcome)
+			VALUES ($1, $2, $3, $4, $5, $6, 'running')`,
+			claimed.JobID, claimed.Attempt, claimed.Run, workerID, token, now)
 		if err != nil {
 			return fmt.Errorf("record attempt: %w", err)
 		}
@@ -72,8 +78,8 @@ func (s *Store) ClaimJob(ctx context.Context, workerID string, now time.Time, le
 		var cycleBudget int64
 		var faults []byte
 		err = tx.QueryRowContext(ctx, `
-			SELECT cycle_budget, faults, no_cache FROM regressions WHERE id = $1`, claimed.RegressionID,
-		).Scan(&cycleBudget, &faults, &claimed.NoCache)
+			SELECT cycle_budget, faults FROM regressions WHERE id = $1`, claimed.RegressionID,
+		).Scan(&cycleBudget, &faults)
 		if err != nil {
 			return fmt.Errorf("read regression settings: %w", err)
 		}
@@ -114,77 +120,29 @@ func (s *Store) Heartbeat(ctx context.Context, jobID int64, token string, now ti
 	return nil
 }
 
-// CompleteJob records the result of a leased job and marks the job done.
+// CompleteJob records the result of one run of a leased job.
 //
-// The UPDATE only matches while the token is the job's current lease, so of
-// all the workers that ever ran the job, exactly one can have its result
-// accepted. A worker whose lease expired gets api.ErrLeaseLost and its result
-// is not stored. Reporting the same result twice (a retry after a lost reply)
-// succeeds without changing anything.
+// The job's row is locked only if the token is the job's current lease, so
+// of all the workers that ever held a lease for this run, exactly one can
+// have its result accepted. A worker whose lease expired gets
+// api.ErrLeaseLost and its result is not stored. Reporting the same result
+// twice (a retry after a lost reply) succeeds without changing anything.
 //
-// The returned Completion says what the result meant for the cache.
+// What happens to the job then depends on the result: a job that failed may
+// go back in the queue to be run again, otherwise it gets its verdict. The
+// returned Completion says which, and what the result meant for the cache.
 func (s *Store) CompleteJob(ctx context.Context, jobID int64, token string, result api.JobResult, logHash string, now time.Time) (Completion, error) {
 	var completion Completion
 	err := s.inTransaction(ctx, func(tx *sql.Tx) error {
-		updateResult, err := tx.ExecContext(ctx, `
-			UPDATE jobs
-			SET state = 'done', lease_token = '', lease_expires_at = NULL,
-			    status = $3, failure_kind = $4, failure_message = $5, finished_at = $6
-			WHERE id = $1 AND state = 'leased' AND lease_token = $2`,
-			jobID, token, result.Status, result.FailureKind, result.FailureMessage, now)
-		if err != nil {
-			return fmt.Errorf("mark job done: %w", err)
-		}
-		updated, err := updateResult.RowsAffected()
-		if err != nil {
-			return fmt.Errorf("mark job done: %w", err)
-		}
-		if updated == 0 {
+		job, err := lockLeasedJob(ctx, tx, jobID, token)
+		if errors.Is(err, sql.ErrNoRows) {
 			return explainRejectedResult(ctx, tx, jobID, token)
 		}
-
-		// What the cache said when the worker asked about this attempt
-		// decides what happens to the result now.
-		var checkedOutcome, cacheKey string
-		var cacheInputs []byte
-		err = tx.QueryRowContext(ctx, `
-			SELECT cache_outcome, cache_key, cache_inputs FROM attempts
-			WHERE job_id = $1 AND lease_token = $2 AND outcome = 'running'`, jobID, token,
-		).Scan(&checkedOutcome, &cacheKey, &cacheInputs)
-		if errors.Is(err, sql.ErrNoRows) {
-			return fmt.Errorf("job %d is leased but has no running attempt for its lease", jobID)
-		}
-		if err != nil {
-			return fmt.Errorf("read attempt: %w", err)
-		}
-		completion, err = settleCache(ctx, tx, jobID, checkedOutcome, cacheKey, cacheInputs, result, logHash, now)
 		if err != nil {
 			return err
 		}
-
-		updateResult, err = tx.ExecContext(ctx, `
-			UPDATE attempts
-			SET outcome = 'completed', ended_at = $3,
-			    status = $4, failure_kind = $5, failure_message = $6,
-			    exit_code = $7, signal = $8, cycles = $9, wall_seconds = $10,
-			    model_fingerprint = $11, model_reused = $12,
-			    build_seconds = $13, build_wait_seconds = $14, build_retries = $15,
-			    fault_class = $16, fault_kind = $17, fault_fired = $18, log_hash = $19,
-			    cycle_budget = $20, output_hash = $21,
-			    cache_outcome = $22, cache_stored = $23, audit_outcome = $24, audit_detail = $25
-			WHERE job_id = $1 AND lease_token = $2 AND outcome = 'running'`,
-			jobID, token, now,
-			result.Status, result.FailureKind, result.FailureMessage,
-			result.ExitCode, result.Signal, int64(result.Cycles), result.WallSeconds,
-			result.ModelFingerprint, result.ModelReused,
-			result.BuildSeconds, result.BuildWaitSeconds, result.BuildRetries,
-			result.Fault.Class, result.Fault.Kind, result.Fault.Fired, logHash,
-			int64(result.CycleBudget), result.OutputHash,
-			completion.CacheOutcome, completion.CacheStored, completion.AuditOutcome, completion.AuditDetail)
-		if err != nil {
-			return fmt.Errorf("store result: %w", err)
-		}
-		return expectOneRow(updateResult, fmt.Sprintf("job %d is leased but has no running attempt for its lease", jobID))
+		completion, err = recordRun(ctx, tx, jobID, token, job, result, logHash, now)
+		return err
 	})
 	if err != nil {
 		return Completion{}, err
@@ -216,25 +174,28 @@ type ExpiredLease struct {
 	JobID    int64
 	WorkerID string
 	Attempt  int
-	// Abandoned is true when this was the job's last allowed attempt: the
-	// job was marked done with an error instead of being requeued.
+	// Expired is how many leases of the job have expired, this one included.
+	Expired int
+	// Abandoned is true when this was the last expiry the job is allowed:
+	// the job was marked done with an error instead of being requeued.
 	Abandoned bool
 }
 
 // ExpireLeases ends every lease whose expiry time is before now. The job goes
-// back in the queue, where any worker can take it. A job whose lease has
-// expired maxAttempts times is given up instead, with an error result, so
-// that a job which takes down every worker that touches it cannot circulate
-// forever.
+// back in the queue, where any worker can take it. A job whose leases have
+// expired maxExpired times is given up instead, with an error result, so that
+// a job which takes down every worker that touches it cannot circulate
+// forever. Leases that ended with a result do not count towards the limit; a
+// job that is rerun because it failed uses several leases legitimately.
 //
 // This runs in one transaction, and it locks the job rows the same way
 // CompleteJob does. A result that arrives while a lease is being expired is
 // therefore either stored first, and the lease is left alone, or rejected.
-func (s *Store) ExpireLeases(ctx context.Context, now time.Time, maxAttempts int) ([]ExpiredLease, error) {
+func (s *Store) ExpireLeases(ctx context.Context, now time.Time, maxExpired int) ([]ExpiredLease, error) {
 	var expired []ExpiredLease
 	err := s.inTransaction(ctx, func(tx *sql.Tx) error {
 		rows, err := tx.QueryContext(ctx, `
-			SELECT id, worker_id, attempts FROM jobs
+			SELECT id, worker_id, attempts, expired_leases FROM jobs
 			WHERE state = 'leased' AND lease_expires_at < $1
 			ORDER BY id
 			FOR UPDATE SKIP LOCKED`, now)
@@ -243,11 +204,13 @@ func (s *Store) ExpireLeases(ctx context.Context, now time.Time, maxAttempts int
 		}
 		for rows.Next() {
 			var lease ExpiredLease
-			if err := rows.Scan(&lease.JobID, &lease.WorkerID, &lease.Attempt); err != nil {
+			var expiredBefore int
+			if err := rows.Scan(&lease.JobID, &lease.WorkerID, &lease.Attempt, &expiredBefore); err != nil {
 				rows.Close()
 				return fmt.Errorf("read expired lease: %w", err)
 			}
-			lease.Abandoned = lease.Attempt >= maxAttempts
+			lease.Expired = expiredBefore + 1
+			lease.Abandoned = lease.Expired >= maxExpired
 			expired = append(expired, lease)
 		}
 		if err := rows.Close(); err != nil {
@@ -279,13 +242,19 @@ func expireLease(ctx context.Context, tx *sql.Tx, lease ExpiredLease, now time.T
 	}
 
 	if lease.Abandoned {
-		message := fmt.Sprintf("%%Error: [coordinator] no result after %d attempts; every worker that took the job stopped responding, the last one was %s",
-			lease.Attempt, lease.WorkerID)
+		message := fmt.Sprintf("%%Error: [coordinator] no result after %d expired leases; every worker that took the job stopped responding, the last one was %s",
+			lease.Expired, lease.WorkerID)
+		signature, err := recordSignature(ctx, tx, api.FailureWorkerLost, message, now)
+		if err != nil {
+			return err
+		}
 		_, err = tx.ExecContext(ctx, `
 			UPDATE jobs
 			SET state = 'done', lease_token = '', lease_expires_at = NULL,
-			    status = 'error', failure_kind = $2, failure_message = $3, finished_at = $4
-			WHERE id = $1`, lease.JobID, api.FailureWorkerLost, message, now)
+			    expired_leases = expired_leases + 1,
+			    status = 'error', failure_kind = $2, failure_message = $3, failure_signature = $4,
+			    finished_at = $5
+			WHERE id = $1`, lease.JobID, api.FailureWorkerLost, message, signature, now)
 		if err != nil {
 			return fmt.Errorf("give up job %d: %w", lease.JobID, err)
 		}
@@ -294,7 +263,8 @@ func expireLease(ctx context.Context, tx *sql.Tx, lease ExpiredLease, now time.T
 
 	_, err = tx.ExecContext(ctx, `
 		UPDATE jobs
-		SET state = 'queued', lease_token = '', lease_expires_at = NULL, worker_id = ''
+		SET state = 'queued', lease_token = '', lease_expires_at = NULL, worker_id = '',
+		    expired_leases = expired_leases + 1
 		WHERE id = $1`, lease.JobID)
 	if err != nil {
 		return fmt.Errorf("requeue job %d: %w", lease.JobID, err)

@@ -53,7 +53,7 @@ func oneJob(test string, seed uint64) *api.RegressionSpec {
 
 func submitSpec(t *testing.T, s *store.Store, spec *api.RegressionSpec) int64 {
 	t.Helper()
-	id, err := s.CreateRegression(context.Background(), spec, startTime)
+	id, err := s.CreateRegression(context.Background(), spec, plainOptions, startTime)
 	if err != nil {
 		t.Fatalf("CreateRegression: %v", err)
 	}
@@ -517,10 +517,6 @@ func TestNoCacheRegressionNeitherReadsNorWrites(t *testing.T) {
 	bypass.NoCache = true
 	regressionID := submitSpec(t, s, bypass)
 	lease := claim(t, s, "worker-a", startTime)
-	if !lease.NoCache {
-		t.Error("the lease does not tell the worker that the regression bypasses the cache")
-	}
-	// A worker normally does not ask at all; if it does, the answer is bypass.
 	if response := checkCache(t, s, lease, environment, neverAudit); response.Outcome != api.CacheBypass {
 		t.Errorf("lookup for a no-cache regression: %q, want bypass", response.Outcome)
 	}
@@ -535,7 +531,8 @@ func TestNoCacheRegressionNeitherReadsNorWrites(t *testing.T) {
 	bypassNew.NoCache = true
 	submitSpec(t, s, bypassNew)
 	lease = claim(t, s, "worker-a", startTime)
-	complete(t, s, lease, passFrom(environment), "log") // the worker did not ask the cache
+	checkCache(t, s, lease, environment, neverAudit)
+	complete(t, s, lease, passFrom(environment), "log")
 	_, _, response := runAndReport(t, s, oneJob("rand_alu", 77), environment, passFrom(environment), "log")
 	if response.Outcome != api.CacheMiss {
 		t.Errorf("after a no-cache run of the same job: cache said %q, want miss", response.Outcome)

@@ -5,21 +5,26 @@ import (
 	"testing"
 
 	"github.com/abishekprabakar/tidepool/internal/api"
+	"github.com/abishekprabakar/tidepool/internal/flaky"
 	"github.com/abishekprabakar/tidepool/internal/harness"
 )
 
-// consistent returns a finished two-job regression in which job 2 lost its
-// first worker and was finished by another.
+// consistent returns a finished three-job regression: job 1 passed, job 2
+// lost its first worker and passed on another, and job 3 failed, was run
+// again and passed, which makes it flaky.
 func consistent() (api.RegressionStatus, []api.Job, []api.Attempt) {
-	status := api.RegressionStatus{Jobs: 2, Done: 2, Finished: true}
+	status := api.RegressionStatus{Jobs: 3, Done: 3, Finished: true}
 	jobs := []api.Job{
-		{ID: 1, Test: "rand_alu", Seed: 1, State: api.JobDone, Status: harness.StatusPass},
-		{ID: 2, Test: "rand_alu", Seed: 2, State: api.JobDone, Status: harness.StatusPass},
+		{ID: 1, Test: "rand_alu", Seed: 1, State: api.JobDone, Status: harness.StatusPass, Runs: 1},
+		{ID: 2, Test: "rand_alu", Seed: 2, State: api.JobDone, Status: harness.StatusPass, Runs: 1},
+		{ID: 3, Test: "rand_alu", Seed: 3, State: api.JobDone, Status: flaky.VerdictFlaky, Runs: 2},
 	}
 	attempts := []api.Attempt{
-		{JobID: 1, Number: 1, Outcome: api.AttemptCompleted},
-		{JobID: 2, Number: 1, Outcome: api.AttemptExpired},
-		{JobID: 2, Number: 2, Outcome: api.AttemptCompleted},
+		{JobID: 1, Number: 1, Run: 1, Outcome: api.AttemptCompleted},
+		{JobID: 2, Number: 1, Run: 1, Outcome: api.AttemptExpired},
+		{JobID: 2, Number: 2, Run: 1, Outcome: api.AttemptCompleted},
+		{JobID: 3, Number: 1, Run: 1, Outcome: api.AttemptCompleted},
+		{JobID: 3, Number: 2, Run: 2, Outcome: api.AttemptCompleted},
 	}
 	return status, jobs, attempts
 }
@@ -32,15 +37,35 @@ func TestConsistentRegressionHasNoProblems(t *testing.T) {
 }
 
 func TestRunningRegressionHasNoProblems(t *testing.T) {
-	status := api.RegressionStatus{Jobs: 3, Done: 1}
+	status := api.RegressionStatus{Jobs: 4, Done: 1}
 	jobs := []api.Job{
-		{ID: 1, Test: "rand_alu", Seed: 1, State: api.JobDone, Status: harness.StatusPass},
+		{ID: 1, Test: "rand_alu", Seed: 1, State: api.JobDone, Status: harness.StatusPass, Runs: 1},
 		{ID: 2, Test: "rand_alu", Seed: 2, State: api.JobLeased},
 		{ID: 3, Test: "rand_alu", Seed: 3, State: api.JobQueued},
+		// Failed once and waits in the queue for its rerun.
+		{ID: 4, Test: "rand_alu", Seed: 4, State: api.JobQueued, Runs: 1},
 	}
 	attempts := []api.Attempt{
-		{JobID: 1, Number: 1, Outcome: api.AttemptCompleted},
-		{JobID: 2, Number: 1, Outcome: api.AttemptRunning},
+		{JobID: 1, Number: 1, Run: 1, Outcome: api.AttemptCompleted},
+		{JobID: 2, Number: 1, Run: 1, Outcome: api.AttemptRunning},
+		{JobID: 4, Number: 1, Run: 1, Outcome: api.AttemptCompleted},
+	}
+	if problems := ExactlyOnce(status, jobs, attempts); len(problems) != 0 {
+		t.Errorf("unexpected problems: %v", problems)
+	}
+}
+
+// A job that failed three times has three results, one per run. That is not
+// a job counted three times.
+func TestJobWithThreeRunsIsConsistent(t *testing.T) {
+	status := api.RegressionStatus{Jobs: 1, Done: 1, Finished: true}
+	jobs := []api.Job{
+		{ID: 1, Test: "rand_alu", Seed: 1, State: api.JobDone, Status: harness.StatusFail, Runs: 3},
+	}
+	attempts := []api.Attempt{
+		{JobID: 1, Number: 1, Run: 1, Outcome: api.AttemptCompleted},
+		{JobID: 1, Number: 2, Run: 2, Outcome: api.AttemptCompleted},
+		{JobID: 1, Number: 3, Run: 3, Outcome: api.AttemptCompleted},
 	}
 	if problems := ExactlyOnce(status, jobs, attempts); len(problems) != 0 {
 		t.Errorf("unexpected problems: %v", problems)
@@ -55,9 +80,9 @@ func TestGivenUpJobIsNotAViolation(t *testing.T) {
 		{ID: 1, Test: "rand_alu", Seed: 1, State: api.JobDone, Status: harness.StatusError, FailureKind: api.FailureWorkerLost},
 	}
 	attempts := []api.Attempt{
-		{JobID: 1, Number: 1, Outcome: api.AttemptExpired},
-		{JobID: 1, Number: 2, Outcome: api.AttemptExpired},
-		{JobID: 1, Number: 3, Outcome: api.AttemptExpired},
+		{JobID: 1, Number: 1, Run: 1, Outcome: api.AttemptExpired},
+		{JobID: 1, Number: 2, Run: 1, Outcome: api.AttemptExpired},
+		{JobID: 1, Number: 3, Run: 1, Outcome: api.AttemptExpired},
 	}
 	if problems := ExactlyOnce(status, jobs, attempts); len(problems) != 0 {
 		t.Errorf("unexpected problems: %v", problems)
@@ -71,31 +96,59 @@ func TestViolationsAreReported(t *testing.T) {
 		want    string
 	}{
 		{
-			name: "job counted twice",
+			name: "a run counted twice",
 			corrupt: func(status *api.RegressionStatus, jobs *[]api.Job, attempts *[]api.Attempt) {
-				*attempts = append(*attempts, api.Attempt{JobID: 1, Number: 2, Outcome: api.AttemptCompleted})
+				*attempts = append(*attempts, api.Attempt{JobID: 1, Number: 2, Run: 1, Outcome: api.AttemptCompleted})
 			},
-			want: "job 1 (rand_alu seed 1) has 2 results",
+			want: "job 1 (rand_alu seed 1) has 2 results for run 1",
 		},
 		{
 			name: "job lost",
 			corrupt: func(status *api.RegressionStatus, jobs *[]api.Job, attempts *[]api.Attempt) {
-				*jobs = (*jobs)[:1]
+				*jobs = (*jobs)[:2]
 			},
-			want: "submitted with 2 jobs but 1 exist",
+			want: "submitted with 3 jobs but 2 exist",
 		},
 		{
 			name: "job done without a result",
 			corrupt: func(status *api.RegressionStatus, jobs *[]api.Job, attempts *[]api.Attempt) {
 				*attempts = (*attempts)[1:]
 			},
-			want: "job 1 (rand_alu seed 1) is done with 0 results",
+			want: "job 1 (rand_alu seed 1) is done without a result",
+		},
+		{
+			name: "more results than the job says it has had runs",
+			corrupt: func(status *api.RegressionStatus, jobs *[]api.Job, attempts *[]api.Attempt) {
+				(*jobs)[2].Runs = 1
+			},
+			want: "job 3 (rand_alu seed 3) says it has had 1 runs but 2 runs have a result",
+		},
+		{
+			name: "a gap in the runs",
+			corrupt: func(status *api.RegressionStatus, jobs *[]api.Job, attempts *[]api.Attempt) {
+				(*attempts)[4].Run = 3 // job 3 now has results for runs 1 and 3
+			},
+			want: "job 3 (rand_alu seed 3) has results for 2 runs, but none for run 2",
+		},
+		{
+			name: "a passing job that was run again",
+			corrupt: func(status *api.RegressionStatus, jobs *[]api.Job, attempts *[]api.Attempt) {
+				(*jobs)[0].Runs = 2
+				*attempts = append(*attempts, api.Attempt{JobID: 1, Number: 2, Run: 2, Outcome: api.AttemptCompleted})
+			},
+			want: "job 1 (rand_alu seed 1) passed, but has 2 results",
+		},
+		{
+			name: "a job marked flaky after one run",
+			corrupt: func(status *api.RegressionStatus, jobs *[]api.Job, attempts *[]api.Attempt) {
+				(*jobs)[1].Status = flaky.VerdictFlaky
+			},
+			want: "job 2 (rand_alu seed 2) is marked flaky after 1 runs",
 		},
 		{
 			name: "finished regression with a queued job",
 			corrupt: func(status *api.RegressionStatus, jobs *[]api.Job, attempts *[]api.Attempt) {
 				(*jobs)[0].State = api.JobQueued
-				*attempts = (*attempts)[1:]
 			},
 			want: "is queued although the regression is reported finished",
 		},
@@ -110,8 +163,8 @@ func TestViolationsAreReported(t *testing.T) {
 			name: "two live leases",
 			corrupt: func(status *api.RegressionStatus, jobs *[]api.Job, attempts *[]api.Attempt) {
 				*attempts = append(*attempts,
-					api.Attempt{JobID: 2, Number: 3, Outcome: api.AttemptRunning},
-					api.Attempt{JobID: 2, Number: 4, Outcome: api.AttemptRunning})
+					api.Attempt{JobID: 2, Number: 3, Run: 2, Outcome: api.AttemptRunning},
+					api.Attempt{JobID: 2, Number: 4, Run: 2, Outcome: api.AttemptRunning})
 			},
 			want: "job 2 (rand_alu seed 2) has 2 live leases",
 		},

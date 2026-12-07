@@ -8,7 +8,9 @@ import (
 	"strconv"
 
 	"github.com/abishekprabakar/tidepool/internal/api"
+	"github.com/abishekprabakar/tidepool/internal/flaky"
 	"github.com/abishekprabakar/tidepool/internal/logstore"
+	"github.com/abishekprabakar/tidepool/internal/store"
 )
 
 // Request body limits. A submission is a short document. A result carries a
@@ -96,6 +98,16 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
 
+// handleInfo returns the settings regressions run under.
+func (s *Server) handleInfo(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, api.CoordinatorInfo{
+		LeaseSeconds:        s.config.LeaseDuration.Seconds(),
+		MaxExpiredLeases:    s.config.MaxAttempts,
+		NightlyDelaySeconds: s.config.NightlyDelay.Seconds(),
+		MaxReruns:           s.config.MaxReruns,
+	})
+}
+
 // ------------------------------------------------------------ regressions
 
 func (s *Server) handleSubmit(w http.ResponseWriter, r *http.Request) {
@@ -113,7 +125,8 @@ func (s *Server) handleSubmit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	regressionID, err := s.store.CreateRegression(r.Context(), &spec, s.now())
+	options := store.SubmitOptions{NightlyDelay: s.config.NightlyDelay, MaxReruns: s.config.MaxReruns}
+	regressionID, err := s.store.CreateRegression(r.Context(), &spec, options, s.now())
 	if err != nil {
 		s.writeError(w, r, err)
 		return
@@ -174,6 +187,58 @@ func (s *Server) handleListAttempts(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, api.AttemptList{Attempts: attempts})
 }
 
+// requireRegression writes a 404 reply and returns false if the regression
+// does not exist. It is for lists that may legitimately be empty, where an
+// empty list alone would not tell a missing regression from one without
+// failures.
+func (s *Server) requireRegression(w http.ResponseWriter, r *http.Request, regressionID int64) bool {
+	if _, err := s.store.RegressionStatus(r.Context(), regressionID, s.now()); err != nil {
+		s.writeError(w, r, err)
+		return false
+	}
+	return true
+}
+
+// handleFailureGroups returns the regression's failures grouped by cause.
+func (s *Server) handleFailureGroups(w http.ResponseWriter, r *http.Request) {
+	regressionID, ok := pathID(w, r)
+	if !ok || !s.requireRegression(w, r, regressionID) {
+		return
+	}
+	groups, err := s.store.FailureGroups(r.Context(), regressionID)
+	if err != nil {
+		s.writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, api.FailureGroupList{Groups: groups})
+}
+
+// handleRegressionTestStats returns per-test counts and flakiness rates for
+// one regression.
+func (s *Server) handleRegressionTestStats(w http.ResponseWriter, r *http.Request) {
+	regressionID, ok := pathID(w, r)
+	if !ok || !s.requireRegression(w, r, regressionID) {
+		return
+	}
+	stats, err := s.store.TestStats(r.Context(), regressionID)
+	if err != nil {
+		s.writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, api.TestStatsList{Tests: stats})
+}
+
+// handleTestStats returns per-test counts and flakiness rates over every
+// regression.
+func (s *Server) handleTestStats(w http.ResponseWriter, r *http.Request) {
+	stats, err := s.store.TestStats(r.Context(), 0)
+	if err != nil {
+		s.writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, api.TestStatsList{Tests: stats})
+}
+
 // ------------------------------------------------------------ jobs
 
 func (s *Server) handleGetJob(w http.ResponseWriter, r *http.Request) {
@@ -194,7 +259,17 @@ func (s *Server) handleJobLog(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	logHash, err := s.store.CompletedLogHash(r.Context(), jobID)
+	// ?run=N asks for the log of one run of a job that was run again.
+	run := 0
+	if text := r.URL.Query().Get("run"); text != "" {
+		parsed, err := strconv.Atoi(text)
+		if err != nil || parsed < 1 {
+			writeBadRequest(w, fmt.Sprintf("run=%q is not a run number", text))
+			return
+		}
+		run = parsed
+	}
+	logHash, err := s.store.CompletedLogHash(r.Context(), jobID, run)
 	if err != nil {
 		s.writeError(w, r, err)
 		return
@@ -334,6 +409,15 @@ func (s *Server) handleResult(w http.ResponseWriter, r *http.Request) {
 		s.logger.Error("cache audit mismatch: a stored result was not reproduced and has been withdrawn",
 			"job", jobID, "detail", completion.AuditDetail)
 	}
-	s.logger.Debug("result recorded", "job", jobID, "status", report.Result.Status)
+	switch {
+	case completion.Rerun:
+		s.logger.Info("job failed and is queued to run again",
+			"job", jobID, "run", completion.Run, "failure_kind", report.Result.FailureKind)
+	case completion.Verdict == flaky.VerdictFlaky:
+		s.logger.Warn("job is flaky: its runs disagreed; its cache key is quarantined",
+			"job", jobID, "runs", completion.Run)
+	}
+	s.logger.Debug("result recorded", "job", jobID, "run", completion.Run, "status", report.Result.Status,
+		"verdict", completion.Verdict)
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }

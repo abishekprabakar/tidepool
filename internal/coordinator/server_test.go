@@ -91,10 +91,13 @@ func newTestServerWithManifest(t *testing.T, config coordinator.Config, loader c
 }
 
 // newTestServerWithFakeClock is newTestServer with a clock the test controls.
+// Reruns of failing jobs are switched off: these tests drive each job by
+// hand through a single run.
 func newTestServerWithFakeClock(t *testing.T) *testServer {
 	t.Helper()
 	config := coordinator.DefaultConfig()
 	config.LeaseDuration = testLeaseDuration
+	config.MaxReruns = 0
 	ts := newTestServer(t, config)
 	ts.clock = &fakeClock{now: time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)}
 	ts.server.SetClock(ts.clock.Now)
@@ -152,6 +155,22 @@ func TestHealthCheck(t *testing.T) {
 	ts := newTestServerWithFakeClock(t)
 	if err := ts.client.Ping(context.Background()); err != nil {
 		t.Fatalf("Ping: %v", err)
+	}
+}
+
+func TestInfoReportsTheSettings(t *testing.T) {
+	config := coordinator.DefaultConfig()
+	config.NightlyDelay = 90 * time.Second
+	config.MaxReruns = 1
+	ts := newTestServer(t, config)
+
+	info, err := ts.client.Info(context.Background())
+	if err != nil {
+		t.Fatalf("Info: %v", err)
+	}
+	want := api.CoordinatorInfo{LeaseSeconds: 15, MaxExpiredLeases: 3, NightlyDelaySeconds: 90, MaxReruns: 1}
+	if info != want {
+		t.Errorf("info: %+v, want %+v", info, want)
 	}
 }
 

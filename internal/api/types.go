@@ -65,6 +65,22 @@ var ErrNotFound = errors.New("not found")
 // environment.
 var ErrInvalidRequest = errors.New("invalid request")
 
+// CoordinatorInfo is the coordinator's settings, as far as they affect how
+// regressions run. It lets a client, or a measurement, record what it ran
+// against.
+type CoordinatorInfo struct {
+	LeaseSeconds float64 `json:"lease_seconds"`
+	// MaxExpiredLeases is how many of a job's leases may expire before the
+	// job is given up.
+	MaxExpiredLeases int `json:"max_expired_leases"`
+	// NightlyDelaySeconds is how long a nightly job yields to premerge
+	// jobs; 0 means priorities are switched off.
+	NightlyDelaySeconds float64 `json:"nightly_delay_seconds"`
+	// MaxReruns is how many times a failing job is run again; 0 means flaky
+	// detection is switched off.
+	MaxReruns int `json:"max_reruns"`
+}
+
 // SubmitResponse is the reply to a submitted regression.
 type SubmitResponse struct {
 	RegressionID int64 `json:"regression_id"`
@@ -85,7 +101,15 @@ type RegressionStatus struct {
 
 	Passed int `json:"passed"`
 	Failed int `json:"failed"`
+	// Flaky counts jobs whose runs disagreed: they failed and, run again,
+	// passed, or failed in a different way.
+	Flaky  int `json:"flaky"`
 	Errors int `json:"errors"`
+
+	// MaxReruns is how many times a failing job of this regression is run
+	// again before its failure is final. Reruns counts the reruns made.
+	MaxReruns int `json:"max_reruns"`
+	Reruns    int `json:"reruns"`
 
 	// ExpiredLeases counts leases that ran out because the worker stopped
 	// sending heartbeats.
@@ -127,20 +151,28 @@ type Job struct {
 
 	// Attempts is the number of leases granted so far.
 	Attempts int `json:"attempts"`
+	// Runs is the number of runs that have a result so far: 1 normally,
+	// more if the job failed and was run again.
+	Runs int `json:"runs"`
 	// WorkerID is the worker that holds the lease, or that produced the
-	// result once the job is done.
+	// last result once the job is done.
 	WorkerID string `json:"worker_id,omitempty"`
 
 	QueuedAt   time.Time  `json:"queued_at"`
 	FinishedAt *time.Time `json:"finished_at,omitempty"`
 
-	// The verdict; empty until the job is done.
+	// The verdict; empty until the job is done. It is pass, fail, flaky or
+	// error. For a failed or flaky job the failure is that of its first
+	// failing run.
 	Status         string `json:"status,omitempty"`
 	FailureKind    string `json:"failure_kind,omitempty"`
 	FailureMessage string `json:"failure_message,omitempty"`
+	// FailureSignature identifies the cause of the failure; jobs with the
+	// same signature failed for the same reason.
+	FailureSignature string `json:"failure_signature,omitempty"`
 
-	// What the cache did for the attempt that produced the result, and for
-	// an audited job how the re-run compared with the stored result.
+	// What the cache did for the job's first run, and for an audited job
+	// how the re-run compared with the stored result.
 	CacheOutcome string `json:"cache_outcome,omitempty"`
 	AuditOutcome string `json:"audit_outcome,omitempty"`
 	AuditDetail  string `json:"audit_detail,omitempty"`
@@ -148,8 +180,12 @@ type Job struct {
 
 // Attempt is one lease on a job and, if the worker finished, its result.
 type Attempt struct {
-	JobID    int64      `json:"job_id"`
-	Number   int        `json:"number"` // 1 for the job's first lease
+	JobID  int64 `json:"job_id"`
+	Number int   `json:"number"` // 1 for the job's first lease
+	// Run is which run of the job the lease is for: 1 for the first run, 2
+	// and up for reruns after a failure. A lease that expired is followed
+	// by another with the same run number.
+	Run      int        `json:"run"`
 	WorkerID string     `json:"worker_id"`
 	LeasedAt time.Time  `json:"leased_at"`
 	EndedAt  *time.Time `json:"ended_at,omitempty"`
@@ -159,6 +195,8 @@ type Attempt struct {
 	// hit they are the stored result and the stored log.
 	Result  *JobResult `json:"result,omitempty"`
 	LogHash string     `json:"log_hash,omitempty"`
+	// FailureSignature is set when the run failed or ended in an error.
+	FailureSignature string `json:"failure_signature,omitempty"`
 
 	// CacheOutcome is empty until the cache has been consulted or the
 	// attempt has ended.
@@ -187,6 +225,58 @@ type AttemptList struct {
 	Attempts []Attempt `json:"attempts"`
 }
 
+// FailureGroup is the jobs of a regression that failed for the same reason:
+// they share a failure signature.
+type FailureGroup struct {
+	Signature   string `json:"signature"`
+	FailureKind string `json:"failure_kind"`
+	// NormalizedMessage is the failure message with its variable parts
+	// (numbers, addresses, paths, times) replaced by placeholders.
+	NormalizedMessage string `json:"normalized_message"`
+
+	// Jobs is the size of the group; Failed, Flaky and Errors split it by
+	// verdict.
+	Jobs   int `json:"jobs"`
+	Failed int `json:"failed"`
+	Flaky  int `json:"flaky"`
+	Errors int `json:"errors"`
+	// Tests are the tests the group's jobs belong to, in alphabetical order.
+	Tests []string `json:"tests"`
+
+	// The example is the group's job with the lowest id. Its log shows the
+	// failure; ExampleMessage is its message as printed.
+	ExampleJobID   int64  `json:"example_job_id"`
+	ExampleTest    string `json:"example_test"`
+	ExampleSeed    uint64 `json:"example_seed"`
+	ExampleMessage string `json:"example_message"`
+}
+
+// FailureGroupList wraps the groups so the JSON has a named top-level field.
+type FailureGroupList struct {
+	Groups []FailureGroup `json:"groups"`
+}
+
+// TestStats says how the jobs of one test ended.
+type TestStats struct {
+	Test string `json:"test"`
+	// Runs counts jobs that were actually run and gave a verdict about the
+	// design: Passed + Failed + Flaky. Jobs answered from the cache and
+	// jobs that ended in an error are not in it.
+	Runs   int `json:"runs"`
+	Passed int `json:"passed"`
+	Failed int `json:"failed"`
+	Flaky  int `json:"flaky"`
+	// FlakyRate is Flaky divided by Runs; 0 if the test has no runs.
+	FlakyRate float64 `json:"flaky_rate"`
+	Errors    int     `json:"errors"`
+	CacheHits int     `json:"cache_hits"`
+}
+
+// TestStatsList wraps the list so the JSON has a named top-level field.
+type TestStatsList struct {
+	Tests []TestStats `json:"tests"`
+}
+
 // LeaseRequest is a worker asking for a job.
 type LeaseRequest struct {
 	WorkerID string `json:"worker_id"`
@@ -203,13 +293,12 @@ type Lease struct {
 	CycleBudget uint64               `json:"cycle_budget,omitempty"`
 	Faults      *harness.FaultConfig `json:"faults,omitempty"`
 
-	// NoCache is true if the regression bypasses the result cache. The
-	// worker then runs the job without asking the cache first.
-	NoCache bool `json:"no_cache,omitempty"`
-
 	// Token identifies this lease. Heartbeats and the result must carry it.
 	Token   string `json:"token"`
 	Attempt int    `json:"attempt"`
+	// Run is which run of the job this is: 1, or more for a rerun after a
+	// failure.
+	Run int `json:"run"`
 
 	LeaseSeconds     float64 `json:"lease_seconds"`
 	HeartbeatSeconds float64 `json:"heartbeat_seconds"`

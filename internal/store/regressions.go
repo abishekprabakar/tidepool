@@ -14,7 +14,7 @@ import (
 
 // CreateRegression stores a validated regression and one queued job for each
 // (test, seed) pair. It returns the new regression's id.
-func (s *Store) CreateRegression(ctx context.Context, spec *api.RegressionSpec, now time.Time) (int64, error) {
+func (s *Store) CreateRegression(ctx context.Context, spec *api.RegressionSpec, options SubmitOptions, now time.Time) (int64, error) {
 	// A nil interface value is stored as NULL.
 	var faults any
 	if spec.Faults != nil {
@@ -32,25 +32,27 @@ func (s *Store) CreateRegression(ctx context.Context, spec *api.RegressionSpec, 
 		err := tx.QueryRowContext(ctx, `
 			INSERT INTO regressions (
 				name, priority, cycle_budget, faults, job_count, submitted_at,
-				no_cache, cache_audit_percent)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+				no_cache, cache_audit_percent, max_reruns)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
 			RETURNING id`,
 			spec.Name, spec.Priority, int64(spec.CycleBudget), faults, spec.JobCount(), now,
-			spec.NoCache, spec.CacheAuditPercent,
+			spec.NoCache, spec.CacheAuditPercent, options.MaxReruns,
 		).Scan(&regressionID)
 		if err != nil {
 			return fmt.Errorf("insert regression: %w", err)
 		}
 
 		// Jobs are numbered seed by seed, not test by test, so the queue
-		// holds a mix of tests from the start.
+		// holds a mix of tests from the start. All jobs of a regression
+		// have the same rank; among them the lower id goes first.
 		_, err = tx.ExecContext(ctx, `
-			INSERT INTO jobs (regression_id, test, seed, state, queued_at)
-			SELECT $1, listed.test, seed, 'queued', $2
+			INSERT INTO jobs (regression_id, test, seed, state, queued_at, rank_at)
+			SELECT $1, listed.test, seed, 'queued', $2, $6
 			FROM generate_series($3::bigint, $4::bigint) AS seed
 			CROSS JOIN unnest($5::text[]) WITH ORDINALITY AS listed (test, position)
 			ORDER BY seed, listed.position`,
 			regressionID, now, firstSeed, lastSeed, spec.Tests,
+			RankAt(spec.Priority, now, options.NightlyDelay),
 		)
 		if err != nil {
 			return fmt.Errorf("insert jobs: %w", err)
@@ -67,11 +69,11 @@ func (s *Store) CreateRegression(ctx context.Context, spec *api.RegressionSpec, 
 func (s *Store) RegressionStatus(ctx context.Context, regressionID int64, now time.Time) (api.RegressionStatus, error) {
 	status := api.RegressionStatus{ID: regressionID}
 	err := s.db.QueryRowContext(ctx, `
-		SELECT name, priority, submitted_at, job_count, no_cache, cache_audit_percent
+		SELECT name, priority, submitted_at, job_count, no_cache, cache_audit_percent, max_reruns
 		FROM regressions WHERE id = $1`,
 		regressionID,
 	).Scan(&status.Name, &status.Priority, &status.SubmittedAt, &status.Jobs,
-		&status.NoCache, &status.CacheAuditPercent)
+		&status.NoCache, &status.CacheAuditPercent, &status.MaxReruns)
 	if errors.Is(err, sql.ErrNoRows) {
 		return api.RegressionStatus{}, fmt.Errorf("regression %d: %w", regressionID, api.ErrNotFound)
 	}
@@ -87,27 +89,31 @@ func (s *Store) RegressionStatus(ctx context.Context, regressionID int64, now ti
 			COUNT(*) FILTER (WHERE state = 'done'),
 			COUNT(*) FILTER (WHERE status = 'pass'),
 			COUNT(*) FILTER (WHERE status = 'fail'),
+			COUNT(*) FILTER (WHERE status = 'flaky'),
 			COUNT(*) FILTER (WHERE status = 'error'),
 			MAX(finished_at)
 		FROM jobs
 		WHERE regression_id = $1`,
 		regressionID,
 	).Scan(&status.Queued, &status.Leased, &status.Done,
-		&status.Passed, &status.Failed, &status.Errors, &lastFinished)
+		&status.Passed, &status.Failed, &status.Flaky, &status.Errors, &lastFinished)
 	if err != nil {
 		return api.RegressionStatus{}, fmt.Errorf("count jobs: %w", err)
 	}
 
-	// The cache counts are taken over completed attempts only, so an
-	// attempt that asked the cache and then expired is not counted.
+	// The cache counts are taken over the first run of each job, and only
+	// if it has a result. So every job is counted once, an attempt that
+	// asked the cache and then expired is not counted, and the reruns of a
+	// failing job, which always bypass the cache, do not inflate the numbers.
 	err = s.db.QueryRowContext(ctx, `
 		SELECT
 			COUNT(*) FILTER (WHERE attempts.outcome = 'expired'),
+			COUNT(*) FILTER (WHERE attempts.outcome = 'completed' AND attempts.run > 1),
 			COALESCE(SUM(attempts.build_retries), 0),
-			COUNT(*) FILTER (WHERE attempts.outcome = 'completed' AND attempts.cache_outcome = 'hit'),
-			COUNT(*) FILTER (WHERE attempts.outcome = 'completed' AND attempts.cache_outcome = 'miss'),
-			COUNT(*) FILTER (WHERE attempts.outcome = 'completed' AND attempts.cache_outcome = 'audit'),
-			COUNT(*) FILTER (WHERE attempts.outcome = 'completed' AND attempts.cache_outcome = 'bypass'),
+			COUNT(*) FILTER (WHERE attempts.outcome = 'completed' AND attempts.run = 1 AND attempts.cache_outcome = 'hit'),
+			COUNT(*) FILTER (WHERE attempts.outcome = 'completed' AND attempts.run = 1 AND attempts.cache_outcome = 'miss'),
+			COUNT(*) FILTER (WHERE attempts.outcome = 'completed' AND attempts.run = 1 AND attempts.cache_outcome = 'audit'),
+			COUNT(*) FILTER (WHERE attempts.outcome = 'completed' AND attempts.run = 1 AND attempts.cache_outcome = 'bypass'),
 			COUNT(*) FILTER (WHERE attempts.cache_stored),
 			COUNT(*) FILTER (WHERE attempts.audit_outcome = 'match'),
 			COUNT(*) FILTER (WHERE attempts.audit_outcome = 'mismatch'),
@@ -116,7 +122,7 @@ func (s *Store) RegressionStatus(ctx context.Context, regressionID int64, now ti
 		JOIN jobs ON jobs.id = attempts.job_id
 		WHERE jobs.regression_id = $1`,
 		regressionID,
-	).Scan(&status.ExpiredLeases, &status.BuildRetries,
+	).Scan(&status.ExpiredLeases, &status.Reruns, &status.BuildRetries,
 		&status.CacheHits, &status.CacheMisses, &status.CacheAudited, &status.CacheBypassed,
 		&status.CacheStored,
 		&status.AuditMatched, &status.AuditMismatched, &status.AuditInconclusive)
@@ -133,15 +139,18 @@ func (s *Store) RegressionStatus(ctx context.Context, regressionID int64, now ti
 	return status, nil
 }
 
-// jobSelect is the start of every job query. A job is joined with the one
-// attempt that produced its result, if there is one, for the cache columns.
-// scanJob reads the columns in this order.
+// jobSelect is the start of every job query. A job is joined with its first
+// run, if that has a result, for the cache columns: the cache is only ever
+// consulted for the first run of a job. scanJob reads the columns in this
+// order.
 const jobSelect = `
-	SELECT jobs.id, jobs.regression_id, jobs.test, jobs.seed, jobs.state, jobs.attempts, jobs.worker_id,
+	SELECT jobs.id, jobs.regression_id, jobs.test, jobs.seed, jobs.state, jobs.attempts, jobs.runs, jobs.worker_id,
 	       jobs.queued_at, jobs.finished_at, jobs.status, jobs.failure_kind, jobs.failure_message,
-	       COALESCE(result.cache_outcome, ''), COALESCE(result.audit_outcome, ''), COALESCE(result.audit_detail, '')
+	       jobs.failure_signature,
+	       COALESCE(first_run.cache_outcome, ''), COALESCE(first_run.audit_outcome, ''), COALESCE(first_run.audit_detail, '')
 	FROM jobs
-	LEFT JOIN attempts AS result ON result.job_id = jobs.id AND result.outcome = 'completed'
+	LEFT JOIN attempts AS first_run
+	       ON first_run.job_id = jobs.id AND first_run.outcome = 'completed' AND first_run.run = 1
 `
 
 // rowScanner is the Scan method shared by *sql.Row and *sql.Rows.
@@ -153,8 +162,9 @@ func scanJob(row rowScanner) (api.Job, error) {
 	var job api.Job
 	var seed int64
 	var finishedAt sql.NullTime
-	err := row.Scan(&job.ID, &job.RegressionID, &job.Test, &seed, &job.State, &job.Attempts, &job.WorkerID,
+	err := row.Scan(&job.ID, &job.RegressionID, &job.Test, &seed, &job.State, &job.Attempts, &job.Runs, &job.WorkerID,
 		&job.QueuedAt, &finishedAt, &job.Status, &job.FailureKind, &job.FailureMessage,
+		&job.FailureSignature,
 		&job.CacheOutcome, &job.AuditOutcome, &job.AuditDetail)
 	if err != nil {
 		return api.Job{}, err
@@ -220,8 +230,8 @@ func (s *Store) ListAttempts(ctx context.Context, regressionID int64) ([]api.Att
 func (s *Store) queryAttempts(ctx context.Context, tail string, argument int64) ([]api.Attempt, error) {
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT
-			attempts.job_id, attempts.number, attempts.worker_id, attempts.leased_at,
-			attempts.ended_at, attempts.outcome,
+			attempts.job_id, attempts.number, attempts.run, attempts.worker_id, attempts.leased_at,
+			attempts.ended_at, attempts.outcome, attempts.failure_signature,
 			attempts.status, attempts.failure_kind, attempts.failure_message,
 			attempts.exit_code, attempts.signal, attempts.cycles, attempts.wall_seconds,
 			attempts.model_fingerprint, attempts.model_reused,
@@ -244,8 +254,8 @@ func (s *Store) queryAttempts(ctx context.Context, tail string, argument int64) 
 		var cycles, cycleBudget int64
 		var cacheInputs []byte
 		err := rows.Scan(
-			&attempt.JobID, &attempt.Number, &attempt.WorkerID, &attempt.LeasedAt,
-			&endedAt, &attempt.Outcome,
+			&attempt.JobID, &attempt.Number, &attempt.Run, &attempt.WorkerID, &attempt.LeasedAt,
+			&endedAt, &attempt.Outcome, &attempt.FailureSignature,
 			&result.Status, &result.FailureKind, &result.FailureMessage,
 			&result.ExitCode, &result.Signal, &cycles, &result.WallSeconds,
 			&result.ModelFingerprint, &result.ModelReused,
@@ -281,14 +291,33 @@ func (s *Store) queryAttempts(ctx context.Context, tail string, argument int64) 
 	return attempts, nil
 }
 
-// CompletedLogHash returns the log hash of the job's accepted result. It
-// returns api.ErrNotFound if the job does not exist or has no result with a
-// log yet.
-func (s *Store) CompletedLogHash(ctx context.Context, jobID int64) (string, error) {
+// CompletedLogHash returns the hash of a job's log, or api.ErrNotFound if
+// the job does not exist or has no result yet.
+//
+// A job that was run again has one log per run. With run 0 the log returned
+// is that of the run the job's verdict describes: the first failing run of a
+// failed or flaky job, the erroring run of a job that ended in an error, and
+// otherwise the first run. With another number it is the log of that run.
+func (s *Store) CompletedLogHash(ctx context.Context, jobID int64, run int) (string, error) {
 	var logHash string
-	err := s.db.QueryRowContext(ctx, `
-		SELECT log_hash FROM attempts WHERE job_id = $1 AND outcome = 'completed'`, jobID,
-	).Scan(&logHash)
+	var err error
+	if run == 0 {
+		// The run the verdict describes is the first one whose failure
+		// signature is the job's. For a job that passed both are empty, so
+		// the first run matches.
+		err = s.db.QueryRowContext(ctx, `
+			SELECT attempts.log_hash FROM attempts
+			JOIN jobs ON jobs.id = attempts.job_id
+			WHERE attempts.job_id = $1 AND attempts.outcome = 'completed'
+			ORDER BY (attempts.failure_signature = jobs.failure_signature) DESC, attempts.run
+			LIMIT 1`, jobID,
+		).Scan(&logHash)
+	} else {
+		err = s.db.QueryRowContext(ctx, `
+			SELECT log_hash FROM attempts
+			WHERE job_id = $1 AND outcome = 'completed' AND run = $2`, jobID, run,
+		).Scan(&logHash)
+	}
 	if errors.Is(err, sql.ErrNoRows) || (err == nil && logHash == "") {
 		return "", fmt.Errorf("log of job %d: %w", jobID, api.ErrNotFound)
 	}

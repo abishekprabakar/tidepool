@@ -26,9 +26,17 @@ type Config struct {
 	LeaseDuration time.Duration
 	// ReapInterval is how often expired leases are looked for.
 	ReapInterval time.Duration
-	// MaxAttempts is how many leases a job may use up before it is given up
-	// with an error result.
+	// MaxAttempts is how many of a job's leases may expire before the job
+	// is given up with an error result.
 	MaxAttempts int
+	// NightlyDelay is how much later than a premerge job a nightly job is
+	// ranked in the queue. A premerge job goes ahead of nightly jobs queued
+	// less than this long before it; a nightly job that has waited longer
+	// goes ahead of new premerge jobs. Zero switches priorities off.
+	NightlyDelay time.Duration
+	// MaxReruns is how many times a failing job is run again. If the runs
+	// disagree, the job is flaky. Zero switches flaky detection off.
+	MaxReruns int
 }
 
 // DefaultConfig returns the settings used when no flags are given.
@@ -37,6 +45,8 @@ func DefaultConfig() Config {
 		LeaseDuration: 15 * time.Second,
 		ReapInterval:  time.Second,
 		MaxAttempts:   3,
+		NightlyDelay:  15 * time.Minute,
+		MaxReruns:     2,
 	}
 }
 
@@ -49,6 +59,12 @@ func (c Config) validate() error {
 	}
 	if c.MaxAttempts < 1 {
 		return errors.New("max attempts must be at least 1")
+	}
+	if c.NightlyDelay < 0 {
+		return errors.New("nightly delay must not be negative")
+	}
+	if c.MaxReruns < 0 {
+		return errors.New("max reruns must not be negative")
 	}
 	return nil
 }
@@ -110,12 +126,16 @@ func (s *Server) SetRandom(random func() float64) {
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", s.handleHealth)
+	mux.HandleFunc("GET /api/v1/info", s.handleInfo)
 
 	// For people and the CLI.
 	mux.HandleFunc("POST /api/v1/regressions", s.handleSubmit)
 	mux.HandleFunc("GET /api/v1/regressions/{id}", s.handleRegressionStatus)
 	mux.HandleFunc("GET /api/v1/regressions/{id}/jobs", s.handleListJobs)
 	mux.HandleFunc("GET /api/v1/regressions/{id}/attempts", s.handleListAttempts)
+	mux.HandleFunc("GET /api/v1/regressions/{id}/failures", s.handleFailureGroups)
+	mux.HandleFunc("GET /api/v1/regressions/{id}/tests", s.handleRegressionTestStats)
+	mux.HandleFunc("GET /api/v1/tests", s.handleTestStats)
 	mux.HandleFunc("GET /api/v1/jobs/{id}", s.handleGetJob)
 	mux.HandleFunc("GET /api/v1/jobs/{id}/log", s.handleJobLog)
 	mux.HandleFunc("GET /api/v1/cache/{key}", s.handleCacheEntry)
@@ -137,8 +157,8 @@ func (s *Server) ExpireLeases(ctx context.Context) (int, error) {
 	}
 	for _, lease := range expired {
 		if lease.Abandoned {
-			s.logger.Error("job given up: its lease expired on the last allowed attempt",
-				"job", lease.JobID, "worker", lease.WorkerID, "attempt", lease.Attempt)
+			s.logger.Error("job given up: too many of its leases expired",
+				"job", lease.JobID, "worker", lease.WorkerID, "expired_leases", lease.Expired)
 			continue
 		}
 		s.logger.Warn("lease expired, job requeued",

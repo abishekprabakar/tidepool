@@ -141,6 +141,13 @@ func (c *Client) Ping(ctx context.Context) error {
 	return err
 }
 
+// Info returns the coordinator's settings.
+func (c *Client) Info(ctx context.Context) (api.CoordinatorInfo, error) {
+	var reply api.CoordinatorInfo
+	err := c.doJSON(ctx, http.MethodGet, "/api/v1/info", nil, &reply)
+	return reply, err
+}
+
 // ------------------------------------------------------------ for the CLI
 
 // Submit sends a regression and returns its id.
@@ -171,6 +178,26 @@ func (c *Client) Attempts(ctx context.Context, regressionID int64) ([]api.Attemp
 	return reply.Attempts, err
 }
 
+// FailureGroups returns the failures of a regression grouped by cause, the
+// largest group first.
+func (c *Client) FailureGroups(ctx context.Context, regressionID int64) ([]api.FailureGroup, error) {
+	var reply api.FailureGroupList
+	err := c.doJSON(ctx, http.MethodGet, fmt.Sprintf("/api/v1/regressions/%d/failures", regressionID), nil, &reply)
+	return reply.Groups, err
+}
+
+// TestStats returns per-test counts and flakiness rates: for one regression,
+// or over every regression if regressionID is 0.
+func (c *Client) TestStats(ctx context.Context, regressionID int64) ([]api.TestStats, error) {
+	path := "/api/v1/tests"
+	if regressionID != 0 {
+		path = fmt.Sprintf("/api/v1/regressions/%d/tests", regressionID)
+	}
+	var reply api.TestStatsList
+	err := c.doJSON(ctx, http.MethodGet, path, nil, &reply)
+	return reply.Tests, err
+}
+
 // Job returns one job with its attempts.
 func (c *Client) Job(ctx context.Context, jobID int64) (api.JobDetail, error) {
 	var reply api.JobDetail
@@ -178,9 +205,17 @@ func (c *Client) Job(ctx context.Context, jobID int64) (api.JobDetail, error) {
 	return reply, err
 }
 
-// JobLog returns the log of a finished job.
+// JobLog returns the log of a job that has a result. For a job that was run
+// again it is the log of the run its verdict describes, the first failing
+// run of a failed or flaky job.
 func (c *Client) JobLog(ctx context.Context, jobID int64) (string, error) {
 	_, body, err := c.do(ctx, http.MethodGet, fmt.Sprintf("/api/v1/jobs/%d/log", jobID), nil)
+	return string(body), err
+}
+
+// JobRunLog returns the log of one run of a job; runs are numbered from 1.
+func (c *Client) JobRunLog(ctx context.Context, jobID int64, run int) (string, error) {
+	_, body, err := c.do(ctx, http.MethodGet, fmt.Sprintf("/api/v1/jobs/%d/log?run=%d", jobID, run), nil)
 	return string(body), err
 }
 

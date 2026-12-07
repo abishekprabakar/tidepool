@@ -85,3 +85,10 @@ func (r *LiveRunner) Run(ctx context.Context, request RunRequest) (Result, error
 	runner := &Runner{Manifest: manifest, Builder: r.builder, RandomFloat: r.randomFloat}
 	return runner.Run(ctx, request)
 }
+
+// SetRandomFloat replaces the source of randomness that decides whether a
+// flaky fault fires on a given run. It is meant for tests, which use it to
+// script a job that fails once and then passes.
+func (r *LiveRunner) SetRandomFloat(random func() float64) {
+	r.randomFloat = random
+}

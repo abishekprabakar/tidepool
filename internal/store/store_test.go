@@ -23,6 +23,10 @@ const (
 	maxAttempts   = 3
 )
 
+// plainOptions switches off priorities and reruns. The lease and cache tests
+// are about one run of each job, taken in the order the jobs were queued.
+var plainOptions = store.SubmitOptions{}
+
 func after(seconds int) time.Time {
 	return startTime.Add(time.Duration(seconds) * time.Second)
 }
@@ -37,7 +41,7 @@ func submit(t *testing.T, s *store.Store, tests []string, seeds int) int64 {
 		Tests:    tests,
 		Seeds:    api.SeedRange{First: 1, Count: seeds},
 	}
-	id, err := s.CreateRegression(context.Background(), spec, startTime)
+	id, err := s.CreateRegression(context.Background(), spec, plainOptions, startTime)
 	if err != nil {
 		t.Fatalf("CreateRegression: %v", err)
 	}
@@ -160,7 +164,7 @@ func TestClaimCarriesTheRegressionSettings(t *testing.T) {
 		CycleBudget: 150000,
 		Faults:      faults,
 	}
-	regressionID, err := s.CreateRegression(context.Background(), spec, startTime)
+	regressionID, err := s.CreateRegression(context.Background(), spec, plainOptions, startTime)
 	if err != nil {
 		t.Fatalf("CreateRegression: %v", err)
 	}
@@ -559,7 +563,7 @@ func TestUnknownIDsAreNotFound(t *testing.T) {
 	if _, err := s.GetJob(ctx, 12345); !errors.Is(err, api.ErrNotFound) {
 		t.Errorf("GetJob of an unknown id: got %v, want ErrNotFound", err)
 	}
-	if _, err := s.CompletedLogHash(ctx, 12345); !errors.Is(err, api.ErrNotFound) {
+	if _, err := s.CompletedLogHash(ctx, 12345, 0); !errors.Is(err, api.ErrNotFound) {
 		t.Errorf("CompletedLogHash of an unknown id: got %v, want ErrNotFound", err)
 	}
 	_, err := s.CompleteJob(ctx, 12345, "token", passResult(), "log", startTime)

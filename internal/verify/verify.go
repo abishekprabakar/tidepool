@@ -1,13 +1,15 @@
 // Package verify checks a regression against the promise the coordinator
-// makes: no job is lost and none is counted twice. It works from what the
-// REST API returns, so it can be pointed at a live system as well as used in
-// tests.
+// makes: no job is lost and no run of a job is counted twice. It works from
+// what the REST API returns, so it can be pointed at a live system as well as
+// used in tests.
 package verify
 
 import (
 	"fmt"
 
 	"github.com/abishekprabakar/tidepool/internal/api"
+	"github.com/abishekprabakar/tidepool/internal/flaky"
+	"github.com/abishekprabakar/tidepool/internal/harness"
 )
 
 // ExactlyOnce returns one message per violation it finds, and nothing if the
@@ -15,12 +17,18 @@ import (
 //
 //   - the regression has the number of jobs it was submitted with, and no
 //     (test, seed) pair appears twice;
-//   - no job has more than one result, and none has more than one live lease;
-//   - if the regression has finished, every job is done and has exactly one
-//     result, and nothing is still running.
+//   - no run of a job has more than one result, and no job has more than one
+//     live lease;
+//   - the results a job has are those of its runs 1, 2, ... without a gap,
+//     as many as the job says it has had;
+//   - a job that passed ran once, and a flaky job ran at least twice;
+//   - if the regression has finished, every job is done and nothing is still
+//     running.
 //
-// A job that was given up after its leases kept expiring is done without a
-// result; that is reported by its error status, not as a violation here.
+// A job normally has one run and one result. A job that failed is run again
+// and then has one result per run. A job that was given up after its leases
+// kept expiring may be done without a result; that is reported by its error
+// status, not as a violation here.
 func ExactlyOnce(status api.RegressionStatus, jobs []api.Job, attempts []api.Attempt) []string {
 	var problems []string
 
@@ -41,12 +49,16 @@ func ExactlyOnce(status api.RegressionStatus, jobs []api.Job, attempts []api.Att
 		seenPairs[pair] = job.ID
 	}
 
-	completed := make(map[int64]int)
+	// resultsPerRun[job][run] is the number of results recorded for that run.
+	resultsPerRun := make(map[int64]map[int]int)
 	running := make(map[int64]int)
 	for _, attempt := range attempts {
 		switch attempt.Outcome {
 		case api.AttemptCompleted:
-			completed[attempt.JobID]++
+			if resultsPerRun[attempt.JobID] == nil {
+				resultsPerRun[attempt.JobID] = make(map[int]int)
+			}
+			resultsPerRun[attempt.JobID][attempt.Run]++
 		case api.AttemptRunning:
 			running[attempt.JobID]++
 		}
@@ -54,22 +66,39 @@ func ExactlyOnce(status api.RegressionStatus, jobs []api.Job, attempts []api.Att
 
 	for _, job := range jobs {
 		name := fmt.Sprintf("job %d (%s seed %d)", job.ID, job.Test, job.Seed)
-		if completed[job.ID] > 1 {
-			problems = append(problems, fmt.Sprintf("%s has %d results", name, completed[job.ID]))
+		results := resultsPerRun[job.ID]
+
+		for run, count := range results {
+			if count > 1 {
+				problems = append(problems, fmt.Sprintf("%s has %d results for run %d", name, count, run))
+			}
 		}
+		// The runs that have a result must be 1, 2, ..., job.Runs.
+		if len(results) != job.Runs {
+			problems = append(problems, fmt.Sprintf("%s says it has had %d runs but %d runs have a result", name, job.Runs, len(results)))
+		}
+		for run := 1; run <= len(results); run++ {
+			if results[run] == 0 {
+				problems = append(problems, fmt.Sprintf("%s has results for %d runs, but none for run %d", name, len(results), run))
+			}
+		}
+
 		if running[job.ID] > 1 {
 			problems = append(problems, fmt.Sprintf("%s has %d live leases", name, running[job.ID]))
 		}
 		if job.State == api.JobDone && running[job.ID] > 0 {
 			problems = append(problems, fmt.Sprintf("%s is done but still has a live lease", name))
 		}
-		if job.State != api.JobDone && completed[job.ID] > 0 {
-			problems = append(problems, fmt.Sprintf("%s has a result but is %s", name, job.State))
-		}
 
 		givenUp := job.FailureKind == api.FailureWorkerLost
-		if job.State == api.JobDone && !givenUp && completed[job.ID] != 1 {
-			problems = append(problems, fmt.Sprintf("%s is done with %d results, want exactly 1", name, completed[job.ID]))
+		if job.State == api.JobDone && !givenUp && len(results) == 0 {
+			problems = append(problems, fmt.Sprintf("%s is done without a result", name))
+		}
+		if job.Status == harness.StatusPass && len(results) != 1 {
+			problems = append(problems, fmt.Sprintf("%s passed, but has %d results; a job that passes its first run is not run again", name, len(results)))
+		}
+		if job.Status == flaky.VerdictFlaky && len(results) < 2 {
+			problems = append(problems, fmt.Sprintf("%s is marked flaky after %d runs; it takes two runs that disagree", name, len(results)))
 		}
 		if status.Finished && job.State != api.JobDone {
 			problems = append(problems, fmt.Sprintf("%s is %s although the regression is reported finished", name, job.State))
