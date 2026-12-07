@@ -122,6 +122,19 @@ therefore goes ahead of nightly jobs queued less than 15 minutes before it,
 and a nightly job that has waited longer than that goes ahead of new premerge
 jobs, so nightly work cannot starve. Running jobs are never interrupted.
 
+**Metrics and dashboard.** Every lease, cache lookup and result is stored with
+the coordinator's time, so the timings are queries, not counters kept in
+memory: per job, the wait in the queue, the cache lookup and the simulation
+time; per regression, the median, 95th percentile and total of each. They
+survive a coordinator restart and cannot disagree with the results they
+describe. The same numbers are served three ways: as JSON under `/api/v1/`,
+as Prometheus text on `/metrics`, and as web pages. The pages are rendered by
+the coordinator with `html/template`: regressions, one regression (progress,
+verdict counts, cache hit rate, retries and audit, failures by signature, the
+job list), one job (its runs and the log of each), and the per-test flakiness
+rates. A page of a running regression fetches itself again every two seconds;
+that is the only JavaScript, and there is no build step and no framework.
+
 ## Key tradeoffs
 
 **Workers pull; the coordinator does not push.** The coordinator never needs a
@@ -190,4 +203,6 @@ A scheme with several priority levels or weights per team would need more.
 | Coordinator, workers, leases, heartbeats, requeue, REST API, CLI | built |
 | Result cache, `--no-cache`, cache audit | built |
 | Flaky detection, per-test flakiness rate, failure triage, priorities with aging | built |
-| Dashboard, metrics, benchmark | planned |
+| Per-job metrics, Prometheus endpoint, dashboard | built |
+| Benchmark scripts; priority and flaky-detection measurements | built, measured |
+| The 2,000-job benchmark | script built, not measured yet |

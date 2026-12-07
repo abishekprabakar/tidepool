@@ -15,11 +15,16 @@ This is a personal project and it is not finished. The design is in
 | Coordinator, workers, leases, requeue after a worker dies, REST API, CLI | built |
 | Result cache keyed by content hash, `--no-cache`, cache audit | built |
 | Flaky detection, per-test flakiness rate, failure triage, premerge/nightly priorities with aging | built |
-| Dashboard, metrics, the 2,000-job benchmark | not built |
+| Per-job metrics, Prometheus endpoint, web dashboard | built |
+| Benchmark scripts | built |
+| The 2,000-job benchmark itself | not measured yet |
 
 Measured numbers are in [benchmark/RESULTS.md](benchmark/RESULTS.md) and
-nowhere else. So far it holds one measurement, of queue priorities; the main
-benchmark is not done yet.
+nowhere else. It holds two measurements so far: queue priorities, and flaky
+detection compared with what the fault injector did. The main benchmark, a
+2,000-job regression run sequentially and through tidepool, has a script
+(`make benchmark`) but has not been run, so there is no number yet for how
+much faster tidepool runs a regression.
 
 ## The workload
 
@@ -68,7 +73,55 @@ for the killed worker.
 The same commands are available without the container, if Go 1.27 is
 installed: `make build`, then `bin/tidepool submit examples/hundred.yaml
 --wait`, `bin/tidepool status 1`, `bin/tidepool log <job id>`. The REST API
-behind them is served on http://localhost:8080 under `/api/v1/`.
+behind them is served on http://localhost:8080 under `/api/v1/`, and the
+dashboard on http://localhost:8080 itself.
+
+## The dashboard
+
+http://localhost:8080 shows the regressions; a regression's page refreshes
+itself while the regression runs.
+
+![A regression's page: progress, verdict counts, cache hit rate, retries, timings and failures grouped by cause](docs/images/dashboard-regression.png)
+
+The page of a regression has its progress, the pass, fail, flaky and error
+counts, the cache hit rate, where the jobs spent their time, the failures
+grouped by signature with one example job each, the flakiness rate per test,
+and the job list, which can be narrowed to one verdict or one signature. The
+things tidepool retries or checks on its own are always on the page, zeros
+included: reruns, expired leases, model build retries, and what the cache
+audit found.
+
+A job's page shows every run of the job, what the result cache did and what
+its key was computed from, and the log of each run with the failing line
+marked:
+
+![A job's page: a flaky job with one failing and one passing run, its quarantined cache entry and the log of the failing run](docs/images/dashboard-job.png)
+
+Both pictures are of `examples/faults.yaml`, which turns fault injection on.
+`/tests` shows each test's results and flakiness rate over all regressions.
+
+The pages are rendered by the coordinator with Go's `html/template`. There is
+no JavaScript framework and no build step; one small script fetches the page
+again every two seconds while a regression is running, and the pages work
+without it. The dashboard only reads: nothing can be submitted or changed
+through it.
+
+## Metrics
+
+Each job records how long it waited in the queue, how long the cache lookup
+took, how long it simulated, and whether it was a cache hit or a miss.
+
+```sh
+make status ID=1                 # includes the median, 95th percentile and longest of each, per job
+make job ID=17                   # the timings and cache outcome of one job
+curl -s localhost:8080/api/v1/regressions/1/metrics   # the same numbers as JSON
+curl -s localhost:8080/metrics                        # totals in the Prometheus text format
+```
+
+The timings are computed from timestamps the coordinator stores with every
+lease, lookup and result, so they are still there after a coordinator restart.
+`/metrics` has jobs by state and by verdict, cache outcomes and audit
+outcomes, expired leases, reruns, build retries and total simulation time.
 
 ## The result cache
 
@@ -158,10 +211,34 @@ make submit SPEC=examples/hundred.yaml ARGS=--no-cache    # nightly, in one term
 make submit SPEC=examples/premerge.yaml ARGS=--no-cache   # premerge, in another, a few seconds later
 ```
 
-`sh benchmark/priority.sh` measures the effect on a stack of its own: a
-50-job premerge regression submitted during a 500-job nightly one, with
-priorities on and off. The numbers are in
-[benchmark/RESULTS.md](benchmark/RESULTS.md).
+`make benchmark-priority` measures the effect: a 50-job premerge regression
+submitted during a 500-job nightly one, with priorities on and off. The
+numbers are in [benchmark/RESULTS.md](benchmark/RESULTS.md).
+
+## Benchmark
+
+```sh
+make benchmark            # the main benchmark; about an hour and a half
+make benchmark-priority   # premerge during nightly, priorities on and off; about twenty minutes
+make benchmark-flaky      # flaky detection against the fault injector's record; a few minutes
+make benchmark-report     # rewrite benchmark/RESULTS.md from the raw results
+```
+
+The main benchmark runs one regression of 2,000 one-second jobs four ways:
+one job after another with no coordinator and no cache; through tidepool with
+four workers and an empty cache; again after a comment is added to one RTL
+file that only the SoC tests depend on; and once more with nothing changed.
+The three tidepool runs are repeated three times on freshly started stacks
+and the medians are reported; the sequential run is done once, because it is
+the longest part.
+
+Each script starts a stack of its own, so a stack started with `make up` is
+left alone, and writes its raw numbers to `benchmark/results/`.
+[benchmark/RESULTS.md](benchmark/RESULTS.md) is generated from those files and
+from nothing else. The scripts need Go as well as Docker, and a machine that
+is doing nothing else. On a laptop, plug it in and keep it awake. On macOS the
+timing scripts refuse to start on battery power, and `caffeinate -i make
+benchmark` stops the machine from going to sleep during the run.
 
 ## Running the harness on its own
 
@@ -198,8 +275,9 @@ make test             # Go tests on this machine; tests that need Verilator or P
 make test-db          # the same, with a throwaway Postgres container, so the queue and lease tests run
 make test-container   # everything, inside the image the workers use
 make e2e              # starts a separate stack twice: kills a worker container mid-regression and
-                      # checks that every job finished exactly once; then runs a regression cold,
-                      # warm, with --no-cache and with a full cache audit (about a minute and a half)
+                      # checks that every job finished exactly once and that the dashboard and
+                      # /metrics show the expired lease; then runs a regression cold, warm, with
+                      # --no-cache and with a full cache audit (about a minute and a half)
 ```
 
 `make test-db` and `make e2e` need Go on this machine as well as Docker.
@@ -210,10 +288,11 @@ make e2e              # starts a separate stack twice: kills a worker container 
 cmd/tidepool/          command-line entry point: coordinator, worker, submit, status, triage, tests, job, log, verify, harness
 internal/api/          the data exchanged over REST; the regression file format
 internal/cachekey/     the result cache key: what goes into it and how it is hashed
-internal/store/        Postgres: schema migrations, the job queue and its order, leases, results, reruns, the result cache
+internal/store/        Postgres: schema migrations, the job queue and its order, leases, results, reruns, the result cache, timings
 internal/flaky/        the rule that decides between rerun, pass, fail and flaky
 internal/triage/       failure message normalization and signatures
-internal/coordinator/  the REST server and the loop that expires leases
+internal/coordinator/  the REST server, the Prometheus endpoint and the loop that expires leases
+internal/dashboard/    the web pages: templates, one stylesheet, one small script
 internal/worker/       the worker loop: lease, ask the cache, run, heartbeat, report
 internal/client/       Go client for the REST API
 internal/logstore/     job logs as files named by their SHA-256
@@ -228,9 +307,10 @@ examples/              example regression files
 configs/               example fault injection settings
 docker/                Dockerfile and the pinned image digests
 test/e2e/              end-to-end tests against the real containers
-benchmark/             measurement scripts, raw results and RESULTS.md
+benchmark/             measurement scripts and the program behind them, raw results, RESULTS.md
 docs/DESIGN.md         design document
 docs/CACHE_CORRECTNESS.md   when a cached result may be used, and how that is enforced and checked
+docs/images/           screenshots of the dashboard
 ```
 
 ## Licence
