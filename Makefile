@@ -6,7 +6,9 @@
 #                        (SPEC=examples/hundred.yaml; for the result cache add
 #                        ARGS=--no-cache or ARGS="--audit-percent 5")
 #   make status          show a regression (ID=1; add ARGS=--failures)
-#   make job             show one job: attempts, cache key, audit (ID=17)
+#   make triage          show a regression's failures grouped by cause (ID=1)
+#   make tests           show each test's results and flakiness rate
+#   make job             show one job: runs, cache key, audit (ID=17)
 #   make verify          check that no job was lost or counted twice (ID=1)
 #   make logs            follow the coordinator and worker logs
 #   make down            stop the stack; data is kept
@@ -20,6 +22,9 @@
 #   make test-container  the whole suite inside the dev image, with Postgres
 #   make e2e             start a separate stack, kill a worker mid-regression,
 #                        check every job finished exactly once
+#   make measure-priority  measure a premerge regression arriving during a
+#                        nightly one, with priorities on and off; writes
+#                        benchmark/RESULTS.md (about twenty minutes)
 #
 # The harness alone, without a coordinator:
 #   make harness-list    list the tests
@@ -53,7 +58,7 @@ WORKER_IMAGE = tidepool-worker:dev
 FAULT_FLAG  = $(if $(FAULTS),--faults $(FAULTS),)
 BUDGET_FLAG = $(if $(CYCLE_BUDGET),--cycle-budget $(CYCLE_BUDGET),)
 
-.PHONY: up submit status job verify logs down reset \
+.PHONY: up submit status triage tests job verify logs down reset measure-priority \
         test test-db test-container e2e \
         harness-list harness-run harness-sweep \
         build image check-dut clean
@@ -72,8 +77,19 @@ submit:
 status:
 	$(CLI) status $(ID) $(ARGS)
 
+triage:
+	$(CLI) triage $(ID)
+
+tests:
+	$(CLI) tests $(ARGS)
+
 job:
 	$(CLI) job $(ID)
+
+# Measures a premerge regression arriving in the middle of a nightly one, with
+# priorities on and off, on a stack of its own. About twenty minutes. Needs Go.
+measure-priority:
+	sh benchmark/priority.sh
 
 verify:
 	$(CLI) verify $(ID)

@@ -1,0 +1,19 @@
+# A premerge regression: 50 jobs of about one second each, 5 tests x 10 seeds.
+# Someone is waiting for its result, so it goes ahead of nightly jobs that are
+# still in the queue.
+#
+# To watch that, start a nightly regression and submit this one while it runs:
+#
+#   tidepool submit examples/hundred.yaml --no-cache --wait     (one terminal)
+#   tidepool submit examples/premerge.yaml --no-cache --wait    (another, a few seconds later)
+name: premerge
+priority: premerge
+tests:
+  - rand_alu
+  - rand_mem
+  - rand_branch
+  - rand_mix
+  - sha_multi
+seeds:
+  first: 1000
+  count: 10

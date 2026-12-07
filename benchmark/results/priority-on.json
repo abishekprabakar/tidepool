@@ -1,0 +1,58 @@
+{
+  "environment": {
+    "measured_at": "2026-12-07",
+    "cpu": "Apple M5",
+    "cores": 10,
+    "memory_gb": "16",
+    "os": "macOS 26.5.1",
+    "docker": "Docker 29.7.2 with 10 CPUs and 7.7 GB of memory",
+    "go_version": "go1.27.2",
+    "coordinator": {
+      "lease_seconds": 15,
+      "max_expired_leases": 3,
+      "nightly_delay_seconds": 900,
+      "max_reruns": 2
+    }
+  },
+  "measurements": [
+    {
+      "repetition": 1,
+      "nightly_jobs": 500,
+      "premerge_jobs": 50,
+      "workers": 4,
+      "premerge_submitted_after_seconds": 29.516118,
+      "nightly_done_at_premerge_submit": 100,
+      "premerge_seconds": 16.344855,
+      "premerge_median_queue_wait_seconds": 8.0436675,
+      "premerge_max_queue_wait_seconds": 15.186952,
+      "nightly_seconds": 167.972767,
+      "nightly_done_at_premerge_finish": 105
+    },
+    {
+      "repetition": 2,
+      "nightly_jobs": 500,
+      "premerge_jobs": 50,
+      "workers": 4,
+      "premerge_submitted_after_seconds": 29.281534,
+      "nightly_done_at_premerge_submit": 100,
+      "premerge_seconds": 15.798141,
+      "premerge_median_queue_wait_seconds": 7.741027,
+      "premerge_max_queue_wait_seconds": 14.693303,
+      "nightly_seconds": 166.587882,
+      "nightly_done_at_premerge_finish": 105
+    },
+    {
+      "repetition": 3,
+      "nightly_jobs": 500,
+      "premerge_jobs": 50,
+      "workers": 4,
+      "premerge_submitted_after_seconds": 32.202405,
+      "nightly_done_at_premerge_submit": 100,
+      "premerge_seconds": 16.199967,
+      "premerge_median_queue_wait_seconds": 7.9869805000000005,
+      "premerge_max_queue_wait_seconds": 15.116567,
+      "nightly_seconds": 172.154851,
+      "nightly_done_at_premerge_finish": 105
+    }
+  ]
+}

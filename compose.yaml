@@ -14,6 +14,10 @@
 #   TIDEPOOL_WORKERS              number of workers             (default 4)
 #   TIDEPOOL_PORT                 host port of the coordinator  (default 8080)
 #   TIDEPOOL_LEASE                lease duration, e.g. 15s      (default 15s)
+#   TIDEPOOL_NIGHTLY_DELAY        how long nightly jobs yield to premerge
+#                                 jobs; 0s switches priorities off (default 15m)
+#   TIDEPOOL_RERUNS               reruns of a failing job; 0 switches flaky
+#                                 detection off                 (default 2)
 #   TIDEPOOL_WORKER_IMAGE_DIGEST  digest of the worker image    (set by "make up")
 #
 # Services in the "tools" profile are not started by "up"; they are run on
@@ -51,6 +55,8 @@ services:
     environment:
       TIDEPOOL_DATABASE_URL: postgres://tidepool:tidepool@postgres:5432/tidepool
       TIDEPOOL_LEASE: ${TIDEPOOL_LEASE:-15s}
+      TIDEPOOL_NIGHTLY_DELAY: ${TIDEPOOL_NIGHTLY_DELAY:-15m}
+      TIDEPOOL_RERUNS: ${TIDEPOOL_RERUNS:-2}
     depends_on:
       postgres:
         condition: service_healthy
