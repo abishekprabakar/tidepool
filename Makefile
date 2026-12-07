@@ -19,9 +19,13 @@
 #                        or Postgres are skipped if those are missing
 #   make test-db         the same, with a throwaway Postgres container, so
 #                        the queue and lease tests run too
+#   make test-race       like test-db, under Go's race detector
 #   make test-container  the whole suite inside the dev image, with Postgres
-#   make e2e             start a separate stack, kill a worker mid-regression,
+#   make e2e             start a separate stack; kill a worker, then the
+#                        coordinator, in the middle of a regression and
 #                        check every job finished exactly once
+#   make fuzz            thirty seconds of fuzzing for each of the three
+#                        parsers of text that tidepool does not control
 #
 # Measurements. Each starts a stack of its own, wants an otherwise idle
 # machine, and rewrites benchmark/RESULTS.md:
@@ -68,7 +72,7 @@ FAULT_FLAG  = $(if $(FAULTS),--faults $(FAULTS),)
 BUDGET_FLAG = $(if $(CYCLE_BUDGET),--cycle-budget $(CYCLE_BUDGET),)
 
 .PHONY: up submit status triage tests job verify logs down reset \
-        test test-db test-container e2e \
+        test test-db test-race test-container e2e fuzz \
         benchmark benchmark-priority benchmark-flaky benchmark-report \
         harness-list harness-run harness-sweep \
         build image check-dut clean
@@ -121,6 +125,12 @@ test-db:
 	$(COMPOSE) rm --stop --force test-postgres; \
 	exit $$status
 
+test-race:
+	$(COMPOSE) up --detach --wait test-postgres
+	TIDEPOOL_TEST_DATABASE_URL=$(TEST_DATABASE_URL) go test -race -count=1 ./...; status=$$?; \
+	$(COMPOSE) rm --stop --force test-postgres; \
+	exit $$status
+
 test-container:
 	$(COMPOSE) run --rm dev; status=$$?; \
 	$(COMPOSE) rm --stop --force test-postgres; \
@@ -128,6 +138,14 @@ test-container:
 
 e2e:
 	TIDEPOOL_E2E=1 go test -count=1 -v -timeout 30m ./test/e2e/
+
+# Failure messages, simulator logs and regression files are text that comes
+# from outside. "go test" runs each fuzz test's own examples; this searches
+# for inputs nobody thought of.
+fuzz:
+	go test ./internal/triage -run '^$$' -fuzz '^FuzzNormalize$$' -fuzztime 30s
+	go test ./internal/harness -run '^$$' -fuzz '^FuzzReadLog$$' -fuzztime 30s
+	go test ./internal/api -run '^$$' -fuzz '^FuzzParseSpecYAML$$' -fuzztime 30s
 
 # The measurements behind benchmark/RESULTS.md. They need Go as well as
 # Docker; the scripts say what each one does.

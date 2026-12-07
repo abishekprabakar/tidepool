@@ -2,8 +2,9 @@
 // docker compose: Postgres, the coordinator and four worker containers.
 //
 // One test kills a worker container in the middle of a regression and checks
-// that every job still finishes exactly once. The other runs a regression
-// twice and checks that the second run is served from the result cache.
+// that every job still finishes exactly once. One kills the coordinator
+// instead, starts it again and checks the same. One runs a regression twice
+// and checks that the second run is served from the result cache.
 //
 // The tests only run when TIDEPOOL_E2E is set, because they build images and
 // start containers. "make e2e" sets it. They use their own compose project
@@ -124,13 +125,21 @@ func startStack(t *testing.T) (*stack, *client.Client) {
 	s.imageDigest = docker(t, "image", "inspect", "--format", "{{.Id}}", workerImage)
 	s.run(startContext, "up", "--detach", "--wait")
 
-	address := strings.TrimSpace(s.run(startContext, "port", "coordinator", "8080"))
+	return s, s.connect(startContext)
+}
+
+// connect finds out where the stack's coordinator listens and returns a
+// client for it. Docker picks the host port, and picks a new one whenever
+// the coordinator's container is started.
+func (s *stack) connect(ctx context.Context) *client.Client {
+	s.t.Helper()
+	address := strings.TrimSpace(s.run(ctx, "port", "coordinator", "8080"))
 	s.baseURL = "http://" + address
 	coordinator := client.New(s.baseURL)
-	if err := coordinator.Ping(startContext); err != nil {
-		t.Fatalf("coordinator at %s: %v", address, err)
+	if err := coordinator.Ping(ctx); err != nil {
+		s.t.Fatalf("coordinator at %s: %v", address, err)
 	}
-	return s, coordinator
+	return coordinator
 }
 
 func TestKilledWorkerLosesNoJobAndNoJobRunsTwice(t *testing.T) {
@@ -256,6 +265,114 @@ func TestKilledWorkerLosesNoJobAndNoJobRunsTwice(t *testing.T) {
 			t.Errorf("/metrics does not contain %q", want)
 		}
 	}
+}
+
+// The coordinator keeps nothing in memory that matters: killing it in the
+// middle of a regression and starting it again loses no job and runs no job
+// twice. While it is away the workers keep their jobs and try again; when it
+// is back it waits one lease period before it takes any job away, so that
+// every worker that is still alive gets a heartbeat through first.
+func TestKilledCoordinatorLosesNoJobAndNoJobRunsTwice(t *testing.T) {
+	s, coordinator := startStack(t)
+	ctx, cancel := context.WithTimeout(context.Background(), regressionTimeout)
+	defer cancel()
+
+	spec := &api.RegressionSpec{
+		Name:     "e2e coordinator kill",
+		Priority: api.PriorityNightly,
+		Tests:    []string{"rand_alu", "rand_mem", "rand_branch", "rand_mix", "sha_multi"},
+		Seeds:    api.SeedRange{First: 1, Count: 20},
+	}
+	submitted, err := coordinator.Submit(ctx, spec)
+	if err != nil {
+		t.Fatalf("submit: %v", err)
+	}
+	regressionID := submitted.RegressionID
+
+	before := waitForStatus(t, ctx, coordinator, regressionID, "30 jobs done", func(status api.RegressionStatus) bool {
+		return status.Done >= 30
+	})
+	if before.Leased == 0 {
+		t.Fatalf("no job is running at the moment of the kill: %+v", before)
+	}
+	// A job that finished before the kill, to read back afterwards.
+	jobsBefore, err := coordinator.Jobs(ctx, regressionID)
+	if err != nil {
+		t.Fatalf("list jobs: %v", err)
+	}
+	var finishedBefore int64
+	for _, job := range jobsBefore {
+		if job.State == api.JobDone {
+			finishedBefore = job.ID
+			break
+		}
+	}
+	logBefore, err := coordinator.JobLog(ctx, finishedBefore)
+	if err != nil {
+		t.Fatalf("log of job %d before the kill: %v", finishedBefore, err)
+	}
+
+	// SIGKILL: the coordinator gets no chance to finish a request or to
+	// write anything down.
+	s.run(ctx, "kill", "coordinator")
+	time.Sleep(2 * time.Second) // the workers notice, and find nobody there
+	s.run(ctx, "up", "--detach", "--wait", "coordinator")
+	coordinator = s.connect(ctx)
+
+	// The regression is still there, with at least what was done before.
+	after, err := coordinator.RegressionStatus(ctx, regressionID)
+	if err != nil {
+		t.Fatalf("the regression is gone after the restart: %v", err)
+	}
+	if after.Done < before.Done {
+		t.Errorf("%d jobs were done before the kill and %d after the restart", before.Done, after.Done)
+	}
+	logAfter, err := coordinator.JobLog(ctx, finishedBefore)
+	if err != nil {
+		t.Fatalf("log of job %d after the restart: %v", finishedBefore, err)
+	}
+	if logAfter != logBefore {
+		t.Errorf("the log of job %d changed across the restart", finishedBefore)
+	}
+
+	status := waitForStatus(t, ctx, coordinator, regressionID, "regression finished", func(status api.RegressionStatus) bool {
+		return status.Finished
+	})
+	if status.Done != 100 || status.Passed != 100 || status.Failed != 0 || status.Errors != 0 {
+		t.Errorf("final status: %+v, want 100 jobs done and passed", status)
+	}
+
+	jobs, err := coordinator.Jobs(ctx, regressionID)
+	if err != nil {
+		t.Fatalf("list jobs: %v", err)
+	}
+	attempts, err := coordinator.Attempts(ctx, regressionID)
+	if err != nil {
+		t.Fatalf("list attempts: %v", err)
+	}
+	for _, problem := range verify.MatchesSpec(spec, jobs) {
+		t.Error(problem)
+	}
+	for _, problem := range verify.ExactlyOnce(status, jobs, attempts) {
+		t.Error(problem)
+	}
+
+	// Every worker went on working after the restart. The status read right
+	// after it says what time it was then by the coordinator's clock: an
+	// unfinished regression's elapsed time runs from its submission to now.
+	restartedAt := after.SubmittedAt.Add(time.Duration(after.ElapsedSeconds * float64(time.Second)))
+	finishedAfterRestart := make(map[string]int)
+	for _, job := range jobs {
+		if job.FinishedAt != nil && job.FinishedAt.After(restartedAt) {
+			finishedAfterRestart[job.WorkerID]++
+		}
+	}
+	if len(finishedAfterRestart) != workerCount {
+		t.Errorf("after the restart, results came from %d workers, want %d: %v",
+			len(finishedAfterRestart), workerCount, finishedAfterRestart)
+	}
+	t.Logf("%d jobs done at the kill, %d when the coordinator was back; expired leases: %d; results per worker after the restart: %v",
+		before.Done, after.Done, status.ExpiredLeases, finishedAfterRestart)
 }
 
 // fetch returns the body of a page of the stack's coordinator, with runs of
