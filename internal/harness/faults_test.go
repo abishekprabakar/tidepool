@@ -93,6 +93,10 @@ func TestFaultPercentagesAreRespected(t *testing.T) {
 		}
 	}
 
+	t.Logf("%d jobs: %d deterministic (%.2f%%), %d flaky (%.2f%%)", total,
+		deterministic, 100*float64(deterministic)/float64(total),
+		flaky, 100*float64(flaky)/float64(total))
+
 	// 20,000 jobs: expect 1,200 deterministic and 400 flaky. The allowed
 	// ranges are about five standard deviations wide, so a correct
 	// implementation does not fail this by chance; the hash is fixed anyway.
