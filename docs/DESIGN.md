@@ -87,9 +87,17 @@ lease expired is refused, and a unique index allows one result per job even if
 that code were wrong. A job is never lost because it only leaves the queue by
 being leased, and a lease always ends in a result or in an expiry.
 
-**Result cache** *(planned)*. The key is a SHA-256 over the model fingerprint's
-inputs plus test name, seed, cycle budget, fault-injection settings and worker
-image digest. A hit returns the stored result and log without simulating.
+**Result cache.** Before running a job, the worker reports the facts about its
+checkout and itself: the model fingerprint, the cycle budget, the worker image
+digest and a few more. The coordinator combines them with the job's test name,
+seed and fault-injection settings from its own database, and hashes all of it
+into the cache key. On a hit the job is finished with the stored result and
+log, and nothing is simulated or even compiled. Only passing results are
+stored; errors and failures always run again. A regression can bypass the
+cache (`--no-cache`) or have a random share of its hits run again and compared
+with the stored results (`--audit-percent`); a stored result that is not
+reproduced is withdrawn and reported. Why this is safe, and where it is not,
+is in [CACHE_CORRECTNESS.md](CACHE_CORRECTNESS.md).
 
 **Flaky detection and triage** *(planned)*. A failing job is rerun up to twice;
 if the outcomes disagree the test is marked flaky. Failure messages are
@@ -122,7 +130,9 @@ and fails the build if a file was read that the manifest does not name.
 **Sources are mounted into the worker image, not built into it.** The image
 digest is part of the cache key because it fixes the simulator and compiler.
 If the RTL were inside the image, every RTL edit would change the digest and
-empty the cache.
+empty the cache. The tidepool binary is inside the image, so a change to the
+Go code does empty the cache; that is wasteful when only the coordinator
+changed, and correct when the harness did.
 
 **Injected failures disturb the simulation.** The DUT passes all its tests, so
 failures for triage and flaky detection have to be made. A fault flips a memory
@@ -130,8 +140,15 @@ bit, plants an illegal instruction, hangs the CPU or kills the simulator, and
 the testbench's ordinary checker then reports it. That keeps the error paths
 real, at the cost of failures that take real simulation time.
 
+**Only passes are cached.** A failure will be looked at or run again anyway,
+and a failure seen once may be flaky, so failures and errors run again in
+every regression. The cost is the simulation time of every failing job, every
+time.
+
 **Only failures are rerun.** A flaky test that happens to pass is recorded as a
-pass. Catching it would mean running every job more than once.
+pass, and the cache then serves that pass until an input changes. Catching it
+for certain would mean running every job more than once. The cache audit is
+the cheaper answer: it runs a chosen share of the cache hits again.
 
 ## What exists
 
@@ -139,7 +156,7 @@ pass. Catching it would mean running every job more than once.
 |---|---|
 | Design snapshot, two testbenches, harness, fault injection, worker image | built |
 | Coordinator, workers, leases, heartbeats, requeue, REST API, CLI | built |
-| Result cache | planned |
+| Result cache, `--no-cache`, cache audit | built |
 | Flaky detection, triage, priorities | planned |
 | Dashboard, metrics, benchmark | planned |
 

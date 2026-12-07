@@ -13,7 +13,7 @@ This is a personal project and it is not finished. The design is in
 |---|---|
 | Design under test, two seeded testbenches, test harness, fault injection, worker image | built |
 | Coordinator, workers, leases, requeue after a worker dies, REST API, CLI | built |
-| Result cache | not built |
+| Result cache keyed by content hash, `--no-cache`, cache audit | built |
 | Flaky detection, failure triage, priorities | not built |
 | Dashboard, metrics, benchmark | not built |
 
@@ -69,6 +69,53 @@ installed: `make build`, then `bin/tidepool submit examples/hundred.yaml
 --wait`, `bin/tidepool status 1`, `bin/tidepool log <job id>`. The REST API
 behind them is served on http://localhost:8080 under `/api/v1/`.
 
+## The result cache
+
+A job whose inputs have not changed is not run again. Submit the same
+regression twice and the second one finishes from the cache:
+
+```sh
+make submit SPEC=examples/hundred.yaml   # first time: 100 misses, everything runs
+make submit SPEC=examples/hundred.yaml   # second time: 100 hits, nothing runs
+```
+
+The key of a cached result is a hash over everything the result depends on:
+the contents of the RTL and testbench files the test uses, the test name, the
+seed, the cycle budget, the fault injection settings, the simulator version,
+the compile flags and the worker image. Editing a file invalidates the tests
+that use it and no others:
+
+```sh
+echo "// touched" >> dut/rv-secure-boot-soc/rtl/uart.v
+make submit SPEC=examples/hundred.yaml   # the 80 SoC jobs run again; the 20 SHA-256 jobs are hits
+git checkout dut/                        # undo the edit
+make submit SPEC=examples/hundred.yaml   # 100 hits again: the old contents have their old key
+```
+
+Two options control it, as flags or in the regression file:
+
+```sh
+make submit SPEC=examples/hundred.yaml ARGS=--no-cache             # run everything; do not read or write the cache
+make submit SPEC=examples/hundred.yaml ARGS="--audit-percent 20"   # run 20% of the hits again and compare with the stored results
+make job ID=412                                                    # one job: its cache key and what the key was computed from
+```
+
+An audit re-run that does not reproduce the stored result is reported by
+`status`, makes `submit --wait` exit with an error, and withdraws the stored
+result. To see it happen, run `examples/faults.yaml` twice, the second time
+with `ARGS="--audit-percent 100"`. The example makes a few jobs fail on about
+half of their runs, so a pass stored by the first run may fail when it is run
+again. Which jobs do is random; if no mismatch shows up, run the audited
+regression once more.
+
+Only passing results are cached. [docs/CACHE_CORRECTNESS.md](docs/CACHE_CORRECTNESS.md)
+explains what is in the key, what is never cached, how the audit works and
+what the cache cannot protect against.
+
+Start the stack with `make up`, not `docker compose up`: the cache key needs
+the digest of the worker image, which `make up` reads from Docker and passes
+to the workers. Without it the workers run every job.
+
 ## Running the harness on its own
 
 The harness runs tests directly, one after another, without a coordinator.
@@ -103,8 +150,9 @@ an error.
 make test             # Go tests on this machine; tests that need Verilator or Postgres are skipped if those are missing
 make test-db          # the same, with a throwaway Postgres container, so the queue and lease tests run
 make test-container   # everything, inside the image the workers use
-make e2e              # starts a separate stack, kills a worker container mid-regression,
-                      # and checks that every job finished exactly once (about a minute)
+make e2e              # starts a separate stack twice: kills a worker container mid-regression and
+                      # checks that every job finished exactly once; then runs a regression cold,
+                      # warm, with --no-cache and with a full cache audit (about a minute and a half)
 ```
 
 `make test-db` and `make e2e` need Go on this machine as well as Docker.
@@ -112,11 +160,12 @@ make e2e              # starts a separate stack, kills a worker container mid-re
 ## Layout
 
 ```
-cmd/tidepool/          command-line entry point: coordinator, worker, submit, status, log, verify, harness
+cmd/tidepool/          command-line entry point: coordinator, worker, submit, status, job, log, verify, harness
 internal/api/          the data exchanged over REST; the regression file format
-internal/store/        Postgres: schema migrations, the job queue, leases, results
+internal/cachekey/     the result cache key: what goes into it and how it is hashed
+internal/store/        Postgres: schema migrations, the job queue, leases, results, the result cache
 internal/coordinator/  the REST server and the loop that expires leases
-internal/worker/       the worker loop: lease, run, heartbeat, report
+internal/worker/       the worker loop: lease, ask the cache, run, heartbeat, report
 internal/client/       Go client for the REST API
 internal/logstore/     job logs as files named by their SHA-256
 internal/verify/       the "no job lost, none counted twice" check
@@ -129,8 +178,9 @@ dut/                   design under test (snapshot) and its provenance
 examples/              example regression files
 configs/               example fault injection settings
 docker/                Dockerfile and the pinned image digests
-test/e2e/              end-to-end test against the real containers
+test/e2e/              end-to-end tests against the real containers
 docs/DESIGN.md         design document
+docs/CACHE_CORRECTNESS.md   when a cached result may be used, and how that is enforced and checked
 ```
 
 ## Licence
