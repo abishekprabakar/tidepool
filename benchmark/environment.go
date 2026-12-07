@@ -81,16 +81,17 @@ func describeEnvironment(info api.CoordinatorInfo) Environment {
 	return environment
 }
 
-// measuredCommit names the code a measurement is taken on. The benchmark's
-// own output files are left out of the check for uncommitted changes,
-// because every measurement rewrites them.
+// measuredCommit names the code a measurement is taken on. Two kinds of
+// files are left out of the check for uncommitted changes: the benchmark's
+// own output, because every measurement rewrites it, and documentation,
+// because it cannot change what is measured.
 func measuredCommit() string {
 	commit := commandOutput("git", "rev-parse", "--short=12", "HEAD")
 	if commit == "" {
 		return ""
 	}
 	changes := commandOutput("git", "status", "--porcelain", "--",
-		":(top)", ":(top,exclude)benchmark/results", ":(top,exclude)benchmark/RESULTS.md")
+		":(top)", ":(top,exclude)benchmark/results", ":(top,exclude)docs", ":(top,exclude,glob)**/*.md")
 	if changes != "" {
 		return commit + " with uncommitted changes"
 	}

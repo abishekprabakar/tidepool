@@ -36,8 +36,9 @@
 #                            one, with priorities on and off (twenty minutes)
 #   make benchmark-flaky     flaky detection compared with what the fault
 #                            injector did (a few minutes)
-#   make benchmark-report    rewrite benchmark/RESULTS.md from the raw results
-#                            in benchmark/results/, without measuring anything
+#   make benchmark-report    rewrite benchmark/RESULTS.md, and the summary
+#                            table in README.md, from the raw results in
+#                            benchmark/results/, without measuring anything
 #
 # The harness alone, without a coordinator:
 #   make harness-list    list the tests
@@ -159,7 +160,7 @@ benchmark-flaky:
 	sh benchmark/flaky.sh
 
 benchmark-report:
-	go run ./benchmark report --results benchmark/results > benchmark/RESULTS.md.new
+	go run ./benchmark report --results benchmark/results --readme README.md > benchmark/RESULTS.md.new
 	mv benchmark/RESULTS.md.new benchmark/RESULTS.md
 
 harness-list:

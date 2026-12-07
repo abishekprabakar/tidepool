@@ -14,10 +14,12 @@ import (
 )
 
 // runReport writes RESULTS.md to standard output from the result files it
-// finds. A section is written only if its measurements exist.
+// finds. A section is written only if its measurements exist. With --readme
+// it also rewrites the short table of the main benchmark in the README.
 func runReport(args []string) error {
 	flags := flag.NewFlagSet("benchmark report", flag.ContinueOnError)
 	resultsDir := flags.String("results", "benchmark/results", "directory with the result files")
+	readmePath := flags.String("readme", "", "a README whose benchmark summary is rewritten from the same results (default: none)")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
@@ -53,6 +55,12 @@ func runReport(args []string) error {
 	haveFlaky, err := readJSON(filepath.Join(*resultsDir, "flaky.json"), &flakyFile)
 	if err != nil {
 		return err
+	}
+
+	if *readmePath != "" {
+		if err := updateReadme(*readmePath, readmeSummary(baseline, haveBaseline, repetitions)); err != nil {
+			return fmt.Errorf("update the README: %w", err)
+		}
 	}
 
 	out := os.Stdout
@@ -250,10 +258,10 @@ func printThroughput(out io.Writer, baseline BaselineFile, repetitions []Tidepoo
 	for _, config := range configurations {
 		wall := config.medianOver(elapsed)
 		sample := config.runs[0]
-		fmt.Fprintf(out, "| (%s) | %s | %s | %s | %s | %s (%s) | %s faster |\n",
+		fmt.Fprintf(out, "| (%s) | %s | %s | %s | %s | %s (%s) | %s |\n",
 			config.letter, config.name, seconds(wall), listOf(config.walls()),
 			thousands(sample.Jobs-sample.CacheHits), thousands(sample.CacheHits), percent(sample.hitRate()),
-			ratio(roundToTenth(baselineWall)/roundToTenth(wall)))
+			speedup(baselineWall, wall))
 	}
 	fmt.Fprintln(out)
 	fmt.Fprintf(out, "Where a configuration was run more than once, the wall-clock is the median. (b), (c) and\n")

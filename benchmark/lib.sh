@@ -60,10 +60,16 @@ coordinator_address() {
     compose port coordinator 8080
 }
 
-# write_report regenerates the report from every result file there is. The
-# old report is replaced only if the new one could be written.
+# write_report regenerates the report from every result file there is, and
+# the summary table in the README from the same files. The old report is
+# replaced only if the new one could be written. A trial run that writes its
+# results somewhere else leaves the README alone, like RESULTS.md.
 write_report() {
-    go run ./benchmark report --results "$results" > "$report.new"
+    if [ "$results" = "benchmark/results" ]; then
+        go run ./benchmark report --results "$results" --readme README.md > "$report.new"
+    else
+        go run ./benchmark report --results "$results" > "$report.new"
+    fi
     mv "$report.new" "$report"
     echo "wrote $report"
 }

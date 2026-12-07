@@ -22,7 +22,7 @@ SharedLibs: 321M resident, 65M data, 44M linkedit.
 
 COMMAND          %CPU
 top              99.0
-Google Chrome He 95.7
+Some Long App Na 95.7
 kernel_task      11.8
 `
 
@@ -35,8 +35,8 @@ func TestParseTopReadsTheLastSample(t *testing.T) {
 		t.Errorf("idle = %v, want 83.55, from the second sample", load.IdlePercent)
 	}
 	// top itself is skipped, and a name with spaces is kept whole.
-	if load.BusiestProcess != "Google Chrome He" || load.BusiestPercent != 95.7 {
-		t.Errorf("busiest process = %q at %v, want Google Chrome He at 95.7", load.BusiestProcess, load.BusiestPercent)
+	if load.BusiestProcess != "Some Long App Na" || load.BusiestPercent != 95.7 {
+		t.Errorf("busiest process = %q at %v, want Some Long App Na at 95.7", load.BusiestProcess, load.BusiestPercent)
 	}
 }
 

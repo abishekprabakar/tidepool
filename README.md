@@ -18,12 +18,18 @@ This is a personal project and it is not finished. The design is in
 | Per-job metrics, Prometheus endpoint, web dashboard | built |
 | Benchmark: a 2,000-job regression run sequentially and through tidepool, queue priorities, flaky detection | built, measured |
 
-Measured numbers are in [benchmark/RESULTS.md](benchmark/RESULTS.md) and
-nowhere else. It holds three measurements: a 2,000-job regression run
-sequentially and through tidepool with a cold and a warm cache; queue
-priorities; and flaky detection compared with what the fault injector did.
-All three were made on one laptop; for the main benchmark the file also
-says what else the laptop was doing.
+<!-- benchmark-summary:begin -->
+| One regression of 2,000 jobs, about one second of simulation each | Wall-clock | Against (a) |
+|---|---|---|
+| (a) One job after another, no cache | 2012.4 s (33.5 min) | 1.0x |
+| (b) tidepool, 4 workers, empty cache | 585.8 s (9.8 min) | 3.4x faster |
+| (c) tidepool, 4 workers, after an edit to one RTL file that 1,000 of the jobs depend on | 301.0 s (5.0 min) | 6.7x faster |
+| (d) tidepool, 4 workers, nothing changed | 3.6 s | about 560x faster |
+
+Measured on 2026-12-07 on one machine (Apple M5, 10 cores). (b), (c) and (d) are medians of 3 runs;
+(a) was run once. What the machine was doing at the time, where the time went, and
+why (b) is not four times faster are in [benchmark/RESULTS.md](benchmark/RESULTS.md).
+<!-- benchmark-summary:end -->
 
 ## The workload
 
