@@ -1,47 +1,152 @@
-# Containers for tidepool. So far: the simulation harness and a development
-# image. The coordinator, the workers and Postgres are added in later steps.
+# The tidepool stack: Postgres, the coordinator and a set of workers.
 #
-# Both services are in the "tools" profile: they are run on demand with
-# "docker compose run", never started by "docker compose up".
+#   docker compose up -d --build         start everything (4 workers)
+#   docker compose run --rm cli submit examples/hundred.yaml --wait
+#   docker compose down                  stop; add -v to also delete the data
+#
+# Settings, all optional, read from the environment:
+#   TIDEPOOL_WORKERS   number of workers                      (default 4)
+#   TIDEPOOL_PORT      host port of the coordinator           (default 8080)
+#   TIDEPOOL_LEASE     lease duration, e.g. 15s               (default 15s)
+#
+# Services in the "tools" profile are not started by "up"; they are run on
+# demand with "docker compose run".
 
 name: tidepool
 
 services:
-  # Runs harness commands in the worker image, for example:
-  #   docker compose run --rm harness run --test rand_mix --seed 42 --print-log
-  #
-  # The design and testbench sources are mounted read-only. Compiled models and
-  # logs go to named volumes, so nothing owned by root appears in the checkout.
-  harness:
-    profiles: ["tools"]
+  # All coordinator state lives here. The image is pinned by digest; see
+  # docker/images.lock.yaml. The password is for a database that is only
+  # reachable from inside this compose network.
+  postgres:
+    image: postgres:19.0-bookworm@sha256:f8b826440669ad283328d2ac8326682539eddd91867904ad5abf4ec19269d241
+    environment:
+      POSTGRES_USER: tidepool
+      POSTGRES_PASSWORD: tidepool
+      POSTGRES_DB: tidepool
+    volumes:
+      - pgdata:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U tidepool -d tidepool"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  # Accepts regressions, leases jobs to workers, stores results and logs. It
+  # reads tb/manifest.yaml to know which tests exist.
+  coordinator:
     build:
       context: .
-      dockerfile: docker/worker.Dockerfile
+      dockerfile: docker/Dockerfile
+      target: coordinator
+    image: tidepool-coordinator:dev
+    command: ["coordinator"]
+    environment:
+      TIDEPOOL_DATABASE_URL: postgres://tidepool:tidepool@postgres:5432/tidepool
+      TIDEPOOL_LEASE: ${TIDEPOOL_LEASE:-15s}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${TIDEPOOL_PORT:-8080}:8080"
+    volumes:
+      - ./tb:/work/tb:ro
+      - logstore:/var/lib/tidepool/logs
+    healthcheck:
+      test: ["CMD", "tidepool", "ping", "--coordinator", "http://localhost:8080"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+
+  # Runs simulations. The design and testbench sources are mounted read-only.
+  # All workers share one volume of compiled models; a lock file per model
+  # makes sure each model is compiled once.
+  worker:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
       target: worker
+    image: tidepool-worker:dev
+    command: ["worker"]
+    environment:
+      TIDEPOOL_COORDINATOR: http://coordinator:8080
+    depends_on:
+      coordinator:
+        condition: service_healthy
+    deploy:
+      replicas: ${TIDEPOOL_WORKERS:-4}
+    volumes:
+      - ./dut:/work/dut:ro
+      - ./tb:/work/tb:ro
+      - model-cache:/build
+
+  # The command-line client, for machines without Go:
+  #   docker compose run --rm cli submit examples/smoke.yaml --wait
+  #   docker compose run --rm cli status 1 --failures
+  cli:
+    profiles: ["tools"]
+    image: tidepool-coordinator:dev
+    environment:
+      TIDEPOOL_COORDINATOR: http://coordinator:8080
+    volumes:
+      - ./examples:/work/examples:ro
+
+  # Runs harness commands in the worker image, without a coordinator:
+  #   docker compose run --rm harness run --test rand_mix --seed 42 --print-log
+  harness:
+    profiles: ["tools"]
     image: tidepool-worker:dev
     entrypoint: ["tidepool", "harness"]
     volumes:
       - ./dut:/work/dut:ro
       - ./tb:/work/tb:ro
       - ./configs:/work/configs:ro
-      - models:/build
-      - logs:/out
+      - model-cache:/build
+      - harness-out:/out
+
+  # A throwaway database for the tests. Its data is kept in memory. The port
+  # is published so tests run on the host can use it too:
+  #   docker compose up -d --wait test-postgres
+  #   export TIDEPOOL_TEST_DATABASE_URL=postgres://tidepool:tidepool@localhost:55432/tidepool_test
+  test-postgres:
+    profiles: ["tools"]
+    image: postgres:19.0-bookworm@sha256:f8b826440669ad283328d2ac8326682539eddd91867904ad5abf4ec19269d241
+    environment:
+      POSTGRES_USER: tidepool
+      POSTGRES_PASSWORD: tidepool
+      POSTGRES_DB: tidepool_test
+    tmpfs:
+      - /var/lib/postgresql
+    ports:
+      - "127.0.0.1:${TIDEPOOL_TEST_POSTGRES_PORT:-55432}:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U tidepool -d tidepool_test"]
+      interval: 1s
+      timeout: 3s
+      retries: 30
 
   # The worker's toolchain plus Go. Runs the whole test suite, including the
-  # tests that need Verilator, in the environment the workers use:
+  # tests that need Verilator and the ones that need Postgres:
   #   docker compose run --rm dev
   dev:
     profiles: ["tools"]
     build:
       context: .
-      dockerfile: docker/worker.Dockerfile
+      dockerfile: docker/Dockerfile
       target: dev
     image: tidepool-dev:dev
+    environment:
+      TIDEPOOL_TEST_DATABASE_URL: postgres://tidepool:tidepool@test-postgres:5432/tidepool_test
+    depends_on:
+      test-postgres:
+        condition: service_healthy
     volumes:
       - .:/src:ro
       - go-cache:/go
 
 volumes:
-  models:
-  logs:
+  pgdata:
+  logstore:
+  model-cache:
+  harness-out:
   go-cache:

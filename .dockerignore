@@ -1,5 +1,5 @@
 # The images are built from the Go sources only. Everything else is either
-# mounted at run time (dut/, tb/, configs/) or not needed.
+# mounted at run time (dut/, tb/, configs/, examples/) or not needed.
 .git
 build
 bin
@@ -8,3 +8,6 @@ dut
 tb
 docs
 benchmark
+configs
+examples
+test

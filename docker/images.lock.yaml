@@ -1,15 +1,16 @@
-# Base images used by docker/worker.Dockerfile, pinned by digest.
+# Images tidepool depends on, pinned by digest.
 #
-# The Dockerfile holds the pins the build actually uses. This file records what
-# each digest refers to and when it was taken. docker/pins_test.go checks that
-# the two agree.
+# The Dockerfile and compose.yaml hold the pins that are actually used. This
+# file records what each digest refers to and when it was taken.
+# docker/pins_test.go checks that all three agree.
 #
 # To move to a newer image: look up the new digest with
 #   docker buildx imagetools inspect <reference>
-# then update the Dockerfile and this file together.
+# then update this file and the place the image is used together.
 
 images:
   - name: verilator
+    used_in: Dockerfile
     dockerfile_arg: VERILATOR_IMAGE
     reference: verilator/verilator:v5.052
     digest: sha256:a5b73e2fce0b2c483396f3800940f33b6faa802331a061c21694dd27b7352120
@@ -18,9 +19,27 @@ images:
     contents: Verilator 5.052 (rev v5.052), Ubuntu 24.04.4, g++ 13.3.0, GNU Make 4.3
 
   - name: go
+    used_in: Dockerfile
     dockerfile_arg: GO_IMAGE
     reference: golang:1.27.2-bookworm
     digest: sha256:5cf287a799e6b94384bad13d16b14904c531f51ba65792237e122ce42b392f61
     digest_kind: multi-platform index
     recorded: 2026-12-06
     contents: Go 1.27.2 on Debian 12 (build stage only)
+
+  - name: debian
+    used_in: Dockerfile
+    dockerfile_arg: DEBIAN_IMAGE
+    reference: debian:12.15-slim
+    digest: sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
+    digest_kind: multi-platform index
+    recorded: 2026-12-06
+    contents: Debian 12.15 slim (base of the coordinator image)
+
+  - name: postgres
+    used_in: compose.yaml
+    reference: postgres:19.0-bookworm
+    digest: sha256:f8b826440669ad283328d2ac8326682539eddd91867904ad5abf4ec19269d241
+    digest_kind: multi-platform index
+    recorded: 2026-12-06
+    contents: PostgreSQL 19.0 on Debian 12
