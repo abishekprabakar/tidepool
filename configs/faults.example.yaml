@@ -1,0 +1,24 @@
+# Fault injection settings for trying out triage and flaky-test detection.
+#
+# The design under test passes every test, so without this file a regression
+# has no failures to triage. With it, a chosen share of jobs is made to fail.
+# A fault disturbs the simulation itself (a flipped memory bit, an illegal
+# instruction, a hang, a killed simulator) and the failure message then comes
+# from the testbench's ordinary checking code.
+#
+# Which jobs are affected depends only on salt, test name and seed:
+#   deterministic  the job fails on every run, with the same message
+#   flaky          each run of the job fails with probability fail_probability
+#
+# Percentages are of all jobs. Resolution is 0.01%.
+
+salt: example
+
+deterministic:
+  percent: 6
+  kinds: [scoreboard_mismatch, cpu_trap, watchdog_timeout]
+
+flaky:
+  percent: 2
+  fail_probability: 0.5
+  kinds: [sim_crash, watchdog_timeout]
