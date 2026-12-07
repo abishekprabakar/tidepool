@@ -204,5 +204,4 @@ A scheme with several priority levels or weights per team would need more.
 | Result cache, `--no-cache`, cache audit | built |
 | Flaky detection, per-test flakiness rate, failure triage, priorities with aging | built |
 | Per-job metrics, Prometheus endpoint, dashboard | built |
-| Benchmark scripts; priority and flaky-detection measurements | built, measured |
-| The 2,000-job benchmark | script built, not measured yet |
+| Benchmark scripts; the 2,000-job, priority and flaky-detection measurements | built, measured |

@@ -294,6 +294,20 @@ is re-run and compared, and wrong entries are withdrawn.
   `make up` reads it from Docker right after the build and passes it in. A
   worker that is given no digest does not use the cache at all; a worker that
   is given a stale one by other means would compute wrong keys.
+* **The compiler cache under the compile step.** The Verilator image
+  contains `ccache`, and its Verilator is configured to compile through it.
+  So every worker container keeps the object files it has compiled, in
+  `~/.cache/ccache`, until the container is removed. tidepool
+  does not manage this cache and it is not in the key. It does not have to
+  be: which model a job runs is decided by the model fingerprint, and ccache
+  only changes how long that model takes to compile. But a model is linked
+  from those objects, so the result cache trusts ccache to hand back what the
+  compiler would have produced. An audit would not catch a model linked from
+  a wrong object, because it runs the same compiled model again. ccache tells
+  compilers apart by size and modification time, which cannot change inside a
+  container of a pinned image. `CCACHE_DISABLE=1` in the worker's environment
+  switches it off. Its effect on compile times shows in
+  [benchmark/RESULTS.md](../benchmark/RESULTS.md).
 * **The host.** The kernel and the CPU model are not in the key. A test whose
   result depends on them is nondeterministic as far as the cache can tell.
 * **Tests that are not deterministic.** See the section on quarantine. The

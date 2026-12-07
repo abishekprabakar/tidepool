@@ -16,15 +16,14 @@ This is a personal project and it is not finished. The design is in
 | Result cache keyed by content hash, `--no-cache`, cache audit | built |
 | Flaky detection, per-test flakiness rate, failure triage, premerge/nightly priorities with aging | built |
 | Per-job metrics, Prometheus endpoint, web dashboard | built |
-| Benchmark scripts | built |
-| The 2,000-job benchmark itself | not measured yet |
+| Benchmark: a 2,000-job regression run sequentially and through tidepool, queue priorities, flaky detection | built, measured |
 
 Measured numbers are in [benchmark/RESULTS.md](benchmark/RESULTS.md) and
-nowhere else. It holds two measurements so far: queue priorities, and flaky
-detection compared with what the fault injector did. The main benchmark, a
-2,000-job regression run sequentially and through tidepool, has a script
-(`make benchmark`) but has not been run, so there is no number yet for how
-much faster tidepool runs a regression.
+nowhere else. It holds three measurements: a 2,000-job regression run
+sequentially and through tidepool with a cold and a warm cache; queue
+priorities; and flaky detection compared with what the fault injector did.
+All three were made on one laptop; for the main benchmark the file also
+says what else the laptop was doing.
 
 ## The workload
 
@@ -218,7 +217,7 @@ numbers are in [benchmark/RESULTS.md](benchmark/RESULTS.md).
 ## Benchmark
 
 ```sh
-make benchmark            # the main benchmark; about an hour and a half
+make benchmark            # the main benchmark; about an hour and twenty minutes
 make benchmark-priority   # premerge during nightly, priorities on and off; about twenty minutes
 make benchmark-flaky      # flaky detection against the fault injector's record; a few minutes
 make benchmark-report     # rewrite benchmark/RESULTS.md from the raw results

@@ -11,8 +11,8 @@
 #
 # (b), (c) and (d) are run three times, each time on a freshly started stack.
 # (a) is run once: it takes more than half an hour, and three runs would take
-# the benchmark past two hours. The whole script takes about an hour and a
-# half. The machine should be idle while it runs.
+# the benchmark past two hours. The whole script takes about an hour and
+# twenty minutes. The machine should be idle while it runs.
 #
 # Settings, for trying the script out with something smaller:
 #
@@ -38,7 +38,7 @@ seeds=${BENCH_SEEDS:-250}
 repetitions=${BENCH_REPETITIONS:-3}
 baseline_runs=${BENCH_BASELINE_RUNS:-1}
 
-require_mains "about an hour and a half"
+require_mains "about an hour and twenty minutes"
 fresh_sources
 build_images
 

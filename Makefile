@@ -27,7 +27,7 @@
 # machine, and rewrites benchmark/RESULTS.md:
 #   make benchmark           a 2,000-job regression run sequentially, on four
 #                            workers with a cold cache, and with a warm cache
-#                            after an RTL edit (about an hour and a half)
+#                            after an RTL edit (about an hour and twenty minutes)
 #   make benchmark-priority  a premerge regression arriving during a nightly
 #                            one, with priorities on and off (twenty minutes)
 #   make benchmark-flaky     flaky detection compared with what the fault
