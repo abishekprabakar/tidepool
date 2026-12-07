@@ -1,0 +1,10 @@
+# The images are built from the Go sources only. Everything else is either
+# mounted at run time (dut/, tb/, configs/) or not needed.
+.git
+build
+bin
+out
+dut
+tb
+docs
+benchmark

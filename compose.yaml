@@ -1,0 +1,47 @@
+# Containers for tidepool. So far: the simulation harness and a development
+# image. The coordinator, the workers and Postgres are added in later steps.
+#
+# Both services are in the "tools" profile: they are run on demand with
+# "docker compose run", never started by "docker compose up".
+
+name: tidepool
+
+services:
+  # Runs harness commands in the worker image, for example:
+  #   docker compose run --rm harness run --test rand_mix --seed 42 --print-log
+  #
+  # The design and testbench sources are mounted read-only. Compiled models and
+  # logs go to named volumes, so nothing owned by root appears in the checkout.
+  harness:
+    profiles: ["tools"]
+    build:
+      context: .
+      dockerfile: docker/worker.Dockerfile
+      target: worker
+    image: tidepool-worker:dev
+    entrypoint: ["tidepool", "harness"]
+    volumes:
+      - ./dut:/work/dut:ro
+      - ./tb:/work/tb:ro
+      - ./configs:/work/configs:ro
+      - models:/build
+      - logs:/out
+
+  # The worker's toolchain plus Go. Runs the whole test suite, including the
+  # tests that need Verilator, in the environment the workers use:
+  #   docker compose run --rm dev
+  dev:
+    profiles: ["tools"]
+    build:
+      context: .
+      dockerfile: docker/worker.Dockerfile
+      target: dev
+    image: tidepool-dev:dev
+    volumes:
+      - .:/src:ro
+      - go-cache:/go
+
+volumes:
+  models:
+  logs:
+  go-cache:

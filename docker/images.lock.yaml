@@ -1,0 +1,26 @@
+# Base images used by docker/worker.Dockerfile, pinned by digest.
+#
+# The Dockerfile holds the pins the build actually uses. This file records what
+# each digest refers to and when it was taken. docker/pins_test.go checks that
+# the two agree.
+#
+# To move to a newer image: look up the new digest with
+#   docker buildx imagetools inspect <reference>
+# then update the Dockerfile and this file together.
+
+images:
+  - name: verilator
+    dockerfile_arg: VERILATOR_IMAGE
+    reference: verilator/verilator:v5.052
+    digest: sha256:a5b73e2fce0b2c483396f3800940f33b6faa802331a061c21694dd27b7352120
+    digest_kind: multi-platform index (linux/amd64, linux/arm64)
+    recorded: 2026-12-06
+    contents: Verilator 5.052 (rev v5.052), Ubuntu 24.04.4, g++ 13.3.0, GNU Make 4.3
+
+  - name: go
+    dockerfile_arg: GO_IMAGE
+    reference: golang:1.27.2-bookworm
+    digest: sha256:5cf287a799e6b94384bad13d16b14904c531f51ba65792237e122ce42b392f61
+    digest_kind: multi-platform index
+    recorded: 2026-12-06
+    contents: Go 1.27.2 on Debian 12 (build stage only)
