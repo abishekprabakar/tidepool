@@ -161,7 +161,18 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/jobs/{id}/heartbeat", s.handleHeartbeat)
 	mux.HandleFunc("POST /api/v1/jobs/{id}/cache-lookup", s.handleCacheLookup)
 	mux.HandleFunc("POST /api/v1/jobs/{id}/result", s.handleResult)
-	return mux
+	return noSniff(mux)
+}
+
+// noSniff tells browsers to believe the Content-Type of every reply. A job's
+// log is served as plain text and holds whatever the test printed. Without
+// this header a browser may decide that such a log looks like HTML and
+// treat it as a page.
+func noSniff(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		next.ServeHTTP(w, r)
+	})
 }
 
 // ExpireLeases requeues every job whose lease has run out and returns how

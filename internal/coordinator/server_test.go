@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -334,6 +335,47 @@ func TestLeaseHeartbeatResultAndLog(t *testing.T) {
 	}
 	if detail.Attempts[0].LogHash != logstore.Hash([]byte(log)) {
 		t.Errorf("log hash %s is not the SHA-256 of the log", detail.Attempts[0].LogHash)
+	}
+}
+
+// A log holds whatever a test printed, markup included. It is served as plain
+// text, and every reply tells the browser not to guess a different type.
+func TestLogIsServedAsPlainTextThatMayNotBeSniffed(t *testing.T) {
+	ts := newTestServerWithFakeClock(t)
+	ctx := context.Background()
+	mustSubmit(t, ts, smallSpec())
+	lease := mustClaim(t, ts, "worker-a")
+	const log = "<html><script>alert(1)</script>\nTB_RESULT status=pass cycles=100\n"
+	if err := ts.client.Report(ctx, lease.JobID, passReport(lease, log)); err != nil {
+		t.Fatalf("Report: %v", err)
+	}
+
+	logPath := fmt.Sprintf("/api/v1/jobs/%d/log", lease.JobID)
+	paths := []string{
+		logPath,
+		fmt.Sprintf("/api/v1/jobs/%d", lease.JobID), // JSON
+		"/healthz",
+		"/api/v1/jobs/999999/log", // an error reply
+		"/",                       // a page of the dashboard
+	}
+	for _, path := range paths {
+		response, err := http.Get(ts.url + path)
+		if err != nil {
+			t.Fatalf("GET %s: %v", path, err)
+		}
+		response.Body.Close()
+		if got := response.Header.Get("X-Content-Type-Options"); got != "nosniff" {
+			t.Errorf("GET %s: X-Content-Type-Options is %q, want nosniff", path, got)
+		}
+	}
+
+	response, err := http.Get(ts.url + logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	if got := response.Header.Get("Content-Type"); got != "text/plain; charset=utf-8" {
+		t.Errorf("the log's Content-Type is %q, want text/plain", got)
 	}
 }
 
