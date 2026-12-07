@@ -1,0 +1,159 @@
+package verify
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/abishekprabakar/tidepool/internal/api"
+	"github.com/abishekprabakar/tidepool/internal/harness"
+)
+
+// consistent returns a finished two-job regression in which job 2 lost its
+// first worker and was finished by another.
+func consistent() (api.RegressionStatus, []api.Job, []api.Attempt) {
+	status := api.RegressionStatus{Jobs: 2, Done: 2, Finished: true}
+	jobs := []api.Job{
+		{ID: 1, Test: "rand_alu", Seed: 1, State: api.JobDone, Status: harness.StatusPass},
+		{ID: 2, Test: "rand_alu", Seed: 2, State: api.JobDone, Status: harness.StatusPass},
+	}
+	attempts := []api.Attempt{
+		{JobID: 1, Number: 1, Outcome: api.AttemptCompleted},
+		{JobID: 2, Number: 1, Outcome: api.AttemptExpired},
+		{JobID: 2, Number: 2, Outcome: api.AttemptCompleted},
+	}
+	return status, jobs, attempts
+}
+
+func TestConsistentRegressionHasNoProblems(t *testing.T) {
+	status, jobs, attempts := consistent()
+	if problems := ExactlyOnce(status, jobs, attempts); len(problems) != 0 {
+		t.Errorf("unexpected problems: %v", problems)
+	}
+}
+
+func TestRunningRegressionHasNoProblems(t *testing.T) {
+	status := api.RegressionStatus{Jobs: 3, Done: 1}
+	jobs := []api.Job{
+		{ID: 1, Test: "rand_alu", Seed: 1, State: api.JobDone, Status: harness.StatusPass},
+		{ID: 2, Test: "rand_alu", Seed: 2, State: api.JobLeased},
+		{ID: 3, Test: "rand_alu", Seed: 3, State: api.JobQueued},
+	}
+	attempts := []api.Attempt{
+		{JobID: 1, Number: 1, Outcome: api.AttemptCompleted},
+		{JobID: 2, Number: 1, Outcome: api.AttemptRunning},
+	}
+	if problems := ExactlyOnce(status, jobs, attempts); len(problems) != 0 {
+		t.Errorf("unexpected problems: %v", problems)
+	}
+}
+
+// A job that was given up has no result; that is an error result for the
+// job, not an inconsistency.
+func TestGivenUpJobIsNotAViolation(t *testing.T) {
+	status := api.RegressionStatus{Jobs: 1, Done: 1, Finished: true}
+	jobs := []api.Job{
+		{ID: 1, Test: "rand_alu", Seed: 1, State: api.JobDone, Status: harness.StatusError, FailureKind: api.FailureWorkerLost},
+	}
+	attempts := []api.Attempt{
+		{JobID: 1, Number: 1, Outcome: api.AttemptExpired},
+		{JobID: 1, Number: 2, Outcome: api.AttemptExpired},
+		{JobID: 1, Number: 3, Outcome: api.AttemptExpired},
+	}
+	if problems := ExactlyOnce(status, jobs, attempts); len(problems) != 0 {
+		t.Errorf("unexpected problems: %v", problems)
+	}
+}
+
+func TestViolationsAreReported(t *testing.T) {
+	cases := []struct {
+		name    string
+		corrupt func(status *api.RegressionStatus, jobs *[]api.Job, attempts *[]api.Attempt)
+		want    string
+	}{
+		{
+			name: "job counted twice",
+			corrupt: func(status *api.RegressionStatus, jobs *[]api.Job, attempts *[]api.Attempt) {
+				*attempts = append(*attempts, api.Attempt{JobID: 1, Number: 2, Outcome: api.AttemptCompleted})
+			},
+			want: "job 1 (rand_alu seed 1) has 2 results",
+		},
+		{
+			name: "job lost",
+			corrupt: func(status *api.RegressionStatus, jobs *[]api.Job, attempts *[]api.Attempt) {
+				*jobs = (*jobs)[:1]
+			},
+			want: "submitted with 2 jobs but 1 exist",
+		},
+		{
+			name: "job done without a result",
+			corrupt: func(status *api.RegressionStatus, jobs *[]api.Job, attempts *[]api.Attempt) {
+				*attempts = (*attempts)[1:]
+			},
+			want: "job 1 (rand_alu seed 1) is done with 0 results",
+		},
+		{
+			name: "finished regression with a queued job",
+			corrupt: func(status *api.RegressionStatus, jobs *[]api.Job, attempts *[]api.Attempt) {
+				(*jobs)[0].State = api.JobQueued
+				*attempts = (*attempts)[1:]
+			},
+			want: "is queued although the regression is reported finished",
+		},
+		{
+			name: "same test and seed twice",
+			corrupt: func(status *api.RegressionStatus, jobs *[]api.Job, attempts *[]api.Attempt) {
+				(*jobs)[1].Seed = 1
+			},
+			want: "rand_alu seed 1 exists twice",
+		},
+		{
+			name: "two live leases",
+			corrupt: func(status *api.RegressionStatus, jobs *[]api.Job, attempts *[]api.Attempt) {
+				*attempts = append(*attempts,
+					api.Attempt{JobID: 2, Number: 3, Outcome: api.AttemptRunning},
+					api.Attempt{JobID: 2, Number: 4, Outcome: api.AttemptRunning})
+			},
+			want: "job 2 (rand_alu seed 2) has 2 live leases",
+		},
+	}
+
+	for _, testCase := range cases {
+		status, jobs, attempts := consistent()
+		testCase.corrupt(&status, &jobs, &attempts)
+		problems := ExactlyOnce(status, jobs, attempts)
+		found := false
+		for _, problem := range problems {
+			if strings.Contains(problem, testCase.want) {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("%s: problems %v do not include %q", testCase.name, problems, testCase.want)
+		}
+	}
+}
+
+func TestMatchesSpec(t *testing.T) {
+	spec := &api.RegressionSpec{Tests: []string{"rand_alu", "sha_multi"}, Seeds: api.SeedRange{First: 5, Count: 2}}
+	jobs := []api.Job{
+		{ID: 1, Test: "rand_alu", Seed: 5},
+		{ID: 2, Test: "sha_multi", Seed: 5},
+		{ID: 3, Test: "rand_alu", Seed: 6},
+		{ID: 4, Test: "sha_multi", Seed: 6},
+	}
+	if problems := MatchesSpec(spec, jobs); len(problems) != 0 {
+		t.Errorf("unexpected problems: %v", problems)
+	}
+
+	missing := MatchesSpec(spec, jobs[:3])
+	if len(missing) != 1 || !strings.Contains(missing[0], "sha_multi seed 6 has 0 jobs") {
+		t.Errorf("a missing job was reported as %v", missing)
+	}
+
+	extra := append([]api.Job{}, jobs...)
+	extra = append(extra, api.Job{ID: 5, Test: "rand_mem", Seed: 5})
+	unexpected := MatchesSpec(spec, extra)
+	if len(unexpected) != 1 || !strings.Contains(unexpected[0], "job 5 (rand_mem seed 5) is not part") {
+		t.Errorf("an extra job was reported as %v", unexpected)
+	}
+}

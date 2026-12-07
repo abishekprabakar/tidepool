@@ -1,0 +1,157 @@
+// Package coordinator is the HTTP server that accepts regressions, hands jobs
+// to workers under leases, and records their results. All of its state is in
+// Postgres (internal/store) and the log directory (internal/logstore), so it
+// can be restarted at any time.
+package coordinator
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"time"
+
+	"github.com/abishekprabakar/tidepool/internal/harness"
+	"github.com/abishekprabakar/tidepool/internal/logstore"
+	"github.com/abishekprabakar/tidepool/internal/store"
+)
+
+// Config holds the coordinator's timing and retry settings.
+type Config struct {
+	// LeaseDuration is how long a job stays with a worker that sends no
+	// heartbeat. It is also how long a dead worker's job waits before
+	// another worker can take it.
+	LeaseDuration time.Duration
+	// ReapInterval is how often expired leases are looked for.
+	ReapInterval time.Duration
+	// MaxAttempts is how many leases a job may use up before it is given up
+	// with an error result.
+	MaxAttempts int
+}
+
+// DefaultConfig returns the settings used when no flags are given.
+func DefaultConfig() Config {
+	return Config{
+		LeaseDuration: 15 * time.Second,
+		ReapInterval:  time.Second,
+		MaxAttempts:   3,
+	}
+}
+
+func (c Config) validate() error {
+	if c.LeaseDuration < time.Second {
+		return errors.New("lease duration must be at least one second")
+	}
+	if c.ReapInterval <= 0 {
+		return errors.New("reap interval must be positive")
+	}
+	if c.MaxAttempts < 1 {
+		return errors.New("max attempts must be at least 1")
+	}
+	return nil
+}
+
+// heartbeatsPerLease is how many heartbeats a worker sends per lease period.
+// With three, a lease survives two lost heartbeats in a row.
+const heartbeatsPerLease = 3
+
+// Server implements the coordinator's REST API.
+type Server struct {
+	store    *store.Store
+	logs     *logstore.Store
+	manifest *harness.Manifest
+	config   Config
+	logger   *slog.Logger
+
+	// now is the clock for every lease decision. Tests replace it.
+	now func() time.Time
+}
+
+// New returns a Server. The manifest is used to check that submitted
+// regressions name tests that exist.
+func New(jobStore *store.Store, logs *logstore.Store, manifest *harness.Manifest, config Config, logger *slog.Logger) (*Server, error) {
+	if err := config.validate(); err != nil {
+		return nil, fmt.Errorf("coordinator config: %w", err)
+	}
+	return &Server{
+		store:    jobStore,
+		logs:     logs,
+		manifest: manifest,
+		config:   config,
+		logger:   logger,
+		now:      time.Now,
+	}, nil
+}
+
+// SetClock replaces the server's clock. It is meant for tests, which use it
+// to step past a lease's expiry without waiting.
+func (s *Server) SetClock(now func() time.Time) {
+	s.now = now
+}
+
+// Handler returns the HTTP routes.
+func (s *Server) Handler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /healthz", s.handleHealth)
+
+	// For people and the CLI.
+	mux.HandleFunc("POST /api/v1/regressions", s.handleSubmit)
+	mux.HandleFunc("GET /api/v1/regressions/{id}", s.handleRegressionStatus)
+	mux.HandleFunc("GET /api/v1/regressions/{id}/jobs", s.handleListJobs)
+	mux.HandleFunc("GET /api/v1/regressions/{id}/attempts", s.handleListAttempts)
+	mux.HandleFunc("GET /api/v1/jobs/{id}", s.handleGetJob)
+	mux.HandleFunc("GET /api/v1/jobs/{id}/log", s.handleJobLog)
+
+	// For workers.
+	mux.HandleFunc("POST /api/v1/leases", s.handleClaim)
+	mux.HandleFunc("POST /api/v1/jobs/{id}/heartbeat", s.handleHeartbeat)
+	mux.HandleFunc("POST /api/v1/jobs/{id}/result", s.handleResult)
+	return mux
+}
+
+// ExpireLeases requeues every job whose lease has run out and returns how
+// many leases it ended.
+func (s *Server) ExpireLeases(ctx context.Context) (int, error) {
+	expired, err := s.store.ExpireLeases(ctx, s.now(), s.config.MaxAttempts)
+	if err != nil {
+		return 0, err
+	}
+	for _, lease := range expired {
+		if lease.Abandoned {
+			s.logger.Error("job given up: its lease expired on the last allowed attempt",
+				"job", lease.JobID, "worker", lease.WorkerID, "attempt", lease.Attempt)
+			continue
+		}
+		s.logger.Warn("lease expired, job requeued",
+			"job", lease.JobID, "worker", lease.WorkerID, "attempt", lease.Attempt)
+	}
+	return len(expired), nil
+}
+
+// RunLeaseReaper expires leases every ReapInterval until ctx is cancelled.
+//
+// It waits one full lease period before the first pass. After a coordinator
+// restart, leases may have run out while nobody was there to take the
+// heartbeats; the wait gives every worker that is still alive time to send
+// one before its job is taken away.
+func (s *Server) RunLeaseReaper(ctx context.Context) {
+	select {
+	case <-ctx.Done():
+		return
+	case <-time.After(s.config.LeaseDuration):
+	}
+
+	ticker := time.NewTicker(s.config.ReapInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			if _, err := s.ExpireLeases(ctx); err != nil && ctx.Err() == nil {
+				s.logger.Error("expire leases", "error", err)
+			}
+		}
+	}
+}
