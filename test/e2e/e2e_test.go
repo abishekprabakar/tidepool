@@ -1,10 +1,13 @@
-// Package e2e holds the end-to-end test: it starts the real stack with
-// docker compose, kills a worker container in the middle of a regression and
-// checks that every job still finishes exactly once.
+// Package e2e holds the end-to-end tests. They start the real stack with
+// docker compose: Postgres, the coordinator and four worker containers.
 //
-// The test only runs when TIDEPOOL_E2E is set, because it builds images and
-// starts containers. "make e2e" sets it. It uses its own compose project
-// name and a free host port, so it does not disturb a stack that is already
+// One test kills a worker container in the middle of a regression and checks
+// that every job still finishes exactly once. The other runs a regression
+// twice and checks that the second run is served from the result cache.
+//
+// The tests only run when TIDEPOOL_E2E is set, because they build images and
+// start containers. "make e2e" sets it. They use their own compose project
+// name and a free host port, so they do not disturb a stack that is already
 // running.
 package e2e
 
@@ -26,6 +29,7 @@ import (
 
 const (
 	composeProject = "tidepool-e2e"
+	workerImage    = "tidepool-worker:dev"
 	workerCount    = 4
 	// A short lease keeps the test quick: the killed worker's job is
 	// available again after this long.
@@ -39,6 +43,9 @@ const (
 type stack struct {
 	t        *testing.T
 	repoRoot string
+	// imageDigest is the id of the worker image, handed to the workers the
+	// way "make up" does it. Empty until the image is built.
+	imageDigest string
 }
 
 func (s *stack) command(ctx context.Context, args ...string) *exec.Cmd {
@@ -49,6 +56,7 @@ func (s *stack) command(ctx context.Context, args ...string) *exec.Cmd {
 		"TIDEPOOL_PORT=0", // let Docker pick a free host port
 		"TIDEPOOL_LEASE="+leaseDuration,
 		fmt.Sprintf("TIDEPOOL_WORKERS=%d", workerCount),
+		"TIDEPOOL_WORKER_IMAGE_DIGEST="+s.imageDigest,
 	)
 	return command
 }
@@ -74,9 +82,13 @@ func docker(t *testing.T, args ...string) string {
 	return strings.TrimSpace(string(output))
 }
 
-func TestKilledWorkerLosesNoJobAndNoJobRunsTwice(t *testing.T) {
+// startStack builds the images and starts a fresh stack. The stack and its
+// data are removed when the test ends; if the test failed, the container
+// logs are printed first.
+func startStack(t *testing.T) (*stack, *client.Client) {
+	t.Helper()
 	if os.Getenv("TIDEPOOL_E2E") == "" {
-		t.Skip("set TIDEPOOL_E2E=1 (or run \"make e2e\") to run the test that starts the Docker stack")
+		t.Skip("set TIDEPOOL_E2E=1 (or run \"make e2e\") to run the tests that start the Docker stack")
 	}
 	if _, err := exec.LookPath("docker"); err != nil {
 		t.Fatal("docker is not installed")
@@ -101,15 +113,25 @@ func TestKilledWorkerLosesNoJobAndNoJobRunsTwice(t *testing.T) {
 			t.Errorf("tear down the stack: %v\n%s", err, output)
 		}
 	})
-	s.run(startContext, "up", "--detach", "--build", "--wait")
+
+	// Build first, then read the worker image's id and pass it to the
+	// workers, exactly as "make up" does.
+	s.run(startContext, "build", "worker", "coordinator")
+	s.imageDigest = docker(t, "image", "inspect", "--format", "{{.Id}}", workerImage)
+	s.run(startContext, "up", "--detach", "--wait")
 
 	address := strings.TrimSpace(s.run(startContext, "port", "coordinator", "8080"))
 	coordinator := client.New("http://" + address)
-	ctx, cancel := context.WithTimeout(context.Background(), regressionTimeout)
-	defer cancel()
-	if err := coordinator.Ping(ctx); err != nil {
+	if err := coordinator.Ping(startContext); err != nil {
 		t.Fatalf("coordinator at %s: %v", address, err)
 	}
+	return s, coordinator
+}
+
+func TestKilledWorkerLosesNoJobAndNoJobRunsTwice(t *testing.T) {
+	_, coordinator := startStack(t)
+	ctx, cancel := context.WithTimeout(context.Background(), regressionTimeout)
+	defer cancel()
 
 	// 100 jobs of about one second each: long enough that a kill lands in
 	// the middle of a simulation.
@@ -200,6 +222,129 @@ func TestKilledWorkerLosesNoJobAndNoJobRunsTwice(t *testing.T) {
 	}
 	t.Logf("results per worker: %v; expired leases: %d; %.1fs from submission to the last result",
 		resultsByWorker, status.ExpiredLeases, status.ElapsedSeconds)
+}
+
+// The result cache with real containers: the second run of a regression is
+// served from the cache, the key carries the digest of the image the workers
+// actually run, --no-cache runs everything again, and an audit of every hit
+// reproduces every stored result.
+func TestSecondRunIsServedFromTheCache(t *testing.T) {
+	s, coordinator := startStack(t)
+	ctx, cancel := context.WithTimeout(context.Background(), regressionTimeout)
+	defer cancel()
+
+	spec := api.RegressionSpec{
+		Name:     "e2e cache, cold",
+		Priority: api.PriorityNightly,
+		Tests: []string{
+			"rand_alu", "rand_mem", "rand_branch", "rand_mix",
+			"sha_single", "sha_multi", "sha_boundary", "sha_bswap",
+		},
+		Seeds:       api.SeedRange{First: 1, Count: 3},
+		CycleBudget: 2000000, // about a sixth of a second per job
+	}
+	const jobCount = 24
+
+	coldID, cold := runRegression(t, ctx, coordinator, spec)
+	if cold.Passed != jobCount || cold.CacheMisses != jobCount || cold.CacheStored != jobCount || cold.CacheHits != 0 {
+		t.Fatalf("cold run: %+v, want %d misses, all passed and stored", cold, jobCount)
+	}
+
+	warmSpec := spec
+	warmSpec.Name = "e2e cache, warm"
+	warmID, warm := runRegression(t, ctx, coordinator, warmSpec)
+	if warm.Passed != jobCount || warm.CacheHits != jobCount || warm.CacheMisses != 0 {
+		t.Fatalf("warm run: %+v, want %d hits", warm, jobCount)
+	}
+	t.Logf("cold run %.1fs, warm run %.1fs from submission to the last result", cold.ElapsedSeconds, warm.ElapsedSeconds)
+
+	// Every job of the warm run has the stored log of the same job of the
+	// cold run, and its key was computed from the image the workers run.
+	coldLogs := logsByTestAndSeed(t, ctx, coordinator, coldID)
+	for name, log := range logsByTestAndSeed(t, ctx, coordinator, warmID) {
+		if log != coldLogs[name] {
+			t.Errorf("%s: the warm run's log differs from the cold run's", name)
+		}
+	}
+	warmJobs, err := coordinator.Jobs(ctx, warmID)
+	if err != nil {
+		t.Fatalf("list jobs: %v", err)
+	}
+	detail, err := coordinator.Job(ctx, warmJobs[0].ID)
+	if err != nil {
+		t.Fatalf("read job: %v", err)
+	}
+	inputs := detail.Attempts[0].CacheInputs
+	if inputs == nil {
+		t.Fatalf("job %d has no record of its cache key inputs", warmJobs[0].ID)
+	}
+	if inputs.ImageDigest != s.imageDigest || s.imageDigest == "" {
+		t.Errorf("cache key was computed with image digest %q; the worker image is %q", inputs.ImageDigest, s.imageDigest)
+	}
+	if !strings.HasPrefix(inputs.Platform, "linux/") {
+		t.Errorf("cache key was computed with platform %q, want linux/...", inputs.Platform)
+	}
+	warmAttempts, err := coordinator.Attempts(ctx, warmID)
+	if err != nil {
+		t.Fatalf("list attempts: %v", err)
+	}
+	for _, problem := range verify.ExactlyOnce(warm, warmJobs, warmAttempts) {
+		t.Error(problem)
+	}
+
+	// --no-cache: everything runs again.
+	bypassSpec := spec
+	bypassSpec.Name = "e2e cache, bypass"
+	bypassSpec.NoCache = true
+	if _, bypass := runRegression(t, ctx, coordinator, bypassSpec); bypass.CacheBypassed != jobCount || bypass.CacheHits != 0 {
+		t.Errorf("no-cache run: %+v, want %d bypassed", bypass, jobCount)
+	}
+
+	// An audit of every hit: every re-run reproduces its stored result.
+	auditSpec := spec
+	auditSpec.Name = "e2e cache, audit"
+	auditSpec.CacheAuditPercent = 100
+	auditID, audit := runRegression(t, ctx, coordinator, auditSpec)
+	if audit.CacheAudited != jobCount || audit.AuditMatched != jobCount || audit.AuditMismatched != 0 {
+		jobs, _ := coordinator.Jobs(ctx, auditID)
+		for _, job := range jobs {
+			if job.AuditOutcome != api.AuditMatch {
+				t.Logf("job %d (%s seed %d): audit %s: %s", job.ID, job.Test, job.Seed, job.AuditOutcome, job.AuditDetail)
+			}
+		}
+		t.Errorf("audit run: %+v, want %d audited and all matched", audit, jobCount)
+	}
+}
+
+// runRegression submits a regression and waits for it to finish.
+func runRegression(t *testing.T, ctx context.Context, coordinator *client.Client, spec api.RegressionSpec) (int64, api.RegressionStatus) {
+	t.Helper()
+	submitted, err := coordinator.Submit(ctx, &spec)
+	if err != nil {
+		t.Fatalf("submit %q: %v", spec.Name, err)
+	}
+	status := waitForStatus(t, ctx, coordinator, submitted.RegressionID, spec.Name+" finished", func(status api.RegressionStatus) bool {
+		return status.Finished
+	})
+	return submitted.RegressionID, status
+}
+
+// logsByTestAndSeed returns the log of every job of a regression.
+func logsByTestAndSeed(t *testing.T, ctx context.Context, coordinator *client.Client, regressionID int64) map[string]string {
+	t.Helper()
+	jobs, err := coordinator.Jobs(ctx, regressionID)
+	if err != nil {
+		t.Fatalf("list jobs: %v", err)
+	}
+	logs := make(map[string]string)
+	for _, job := range jobs {
+		log, err := coordinator.JobLog(ctx, job.ID)
+		if err != nil {
+			t.Fatalf("log of job %d: %v", job.ID, err)
+		}
+		logs[fmt.Sprintf("%s seed %d", job.Test, job.Seed)] = log
+	}
+	return logs
 }
 
 // waitForStatus polls the regression until done returns true.

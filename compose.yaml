@@ -1,13 +1,20 @@
 # The tidepool stack: Postgres, the coordinator and a set of workers.
 #
-#   docker compose up -d --build         start everything (4 workers)
+#   make up                              build and start everything (4 workers)
 #   docker compose run --rm cli submit examples/hundred.yaml --wait
 #   docker compose down                  stop; add -v to also delete the data
 #
+# Start the stack with "make up" rather than "docker compose up". The result
+# cache key includes the digest of the worker image, and a container cannot
+# find out its own image digest, so "make up" reads it from Docker and passes
+# it in as TIDEPOOL_WORKER_IMAGE_DIGEST. Without it everything still works,
+# but the workers run every job and never use the cache.
+#
 # Settings, all optional, read from the environment:
-#   TIDEPOOL_WORKERS   number of workers                      (default 4)
-#   TIDEPOOL_PORT      host port of the coordinator           (default 8080)
-#   TIDEPOOL_LEASE     lease duration, e.g. 15s               (default 15s)
+#   TIDEPOOL_WORKERS              number of workers             (default 4)
+#   TIDEPOOL_PORT                 host port of the coordinator  (default 8080)
+#   TIDEPOOL_LEASE                lease duration, e.g. 15s      (default 15s)
+#   TIDEPOOL_WORKER_IMAGE_DIGEST  digest of the worker image    (set by "make up")
 #
 # Services in the "tools" profile are not started by "up"; they are run on
 # demand with "docker compose run".
@@ -70,6 +77,7 @@ services:
     command: ["worker"]
     environment:
       TIDEPOOL_COORDINATOR: http://coordinator:8080
+      TIDEPOOL_IMAGE_DIGEST: ${TIDEPOOL_WORKER_IMAGE_DIGEST:-}
     depends_on:
       coordinator:
         condition: service_healthy

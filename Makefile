@@ -3,8 +3,10 @@
 # The stack (Postgres, coordinator, workers), in containers:
 #   make up              build the images and start the stack
 #   make submit          submit a regression and wait for it
-#                        (SPEC=examples/hundred.yaml)
+#                        (SPEC=examples/hundred.yaml; for the result cache add
+#                        ARGS=--no-cache or ARGS="--audit-percent 5")
 #   make status          show a regression (ID=1; add ARGS=--failures)
+#   make job             show one job: attempts, cache key, audit (ID=17)
 #   make verify          check that no job was lost or counted twice (ID=1)
 #   make logs            follow the coordinator and worker logs
 #   make down            stop the stack; data is kept
@@ -42,27 +44,36 @@ CYCLE_BUDGET ?=
 # Where the test-postgres service of compose.yaml listens on this machine.
 TEST_DATABASE_URL = postgres://tidepool:tidepool@localhost:55432/tidepool_test
 
-COMPOSE = docker compose
-CLI     = $(COMPOSE) run --rm cli
-HARNESS = $(COMPOSE) run --rm harness
+COMPOSE      = docker compose
+CLI          = $(COMPOSE) run --rm cli
+HARNESS      = $(COMPOSE) run --rm harness
+WORKER_IMAGE = tidepool-worker:dev
 
 # Optional flags, added only when the variable is set.
 FAULT_FLAG  = $(if $(FAULTS),--faults $(FAULTS),)
 BUDGET_FLAG = $(if $(CYCLE_BUDGET),--cycle-budget $(CYCLE_BUDGET),)
 
-.PHONY: up submit status verify logs down reset \
+.PHONY: up submit status job verify logs down reset \
         test test-db test-container e2e \
         harness-list harness-run harness-sweep \
         build image check-dut clean
 
+# The worker image's digest is part of every cache key. A container cannot
+# find out its own image digest, so it is read from Docker here, right after
+# the build, and handed to the workers.
 up:
-	$(COMPOSE) up --detach --build --wait
+	$(COMPOSE) build worker coordinator
+	TIDEPOOL_WORKER_IMAGE_DIGEST=$$(docker image inspect --format '{{.Id}}' $(WORKER_IMAGE)) \
+		$(COMPOSE) up --detach --wait
 
 submit:
-	$(CLI) submit $(SPEC) --wait
+	$(CLI) submit $(SPEC) --wait $(ARGS)
 
 status:
 	$(CLI) status $(ID) $(ARGS)
+
+job:
+	$(CLI) job $(ID)
 
 verify:
 	$(CLI) verify $(ID)
