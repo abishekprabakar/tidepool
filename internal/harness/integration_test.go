@@ -8,6 +8,7 @@ package harness
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -593,6 +594,72 @@ exec verilator "$@"
 		t.Fatalf("write fake verilator: %v", err)
 	}
 	return script
+}
+
+// hangingVerilator writes a shell script that stands in for the verilator
+// command and never finishes a compile run. Like the real one it works
+// through a child process: the child sleeps for childSeconds and then creates
+// a file in survivorsDir. If the whole process group is killed in time, no
+// such file appears.
+func hangingVerilator(t *testing.T, survivorsDir string, childSeconds int) string {
+	t.Helper()
+	script := filepath.Join(t.TempDir(), "hanging-verilator.sh")
+	content := `#!/bin/sh
+if [ "$1" = "--version" ]; then
+    exec verilator --version
+fi
+(sleep ` + fmt.Sprint(childSeconds) + `; touch "` + survivorsDir + `/survived-$$") &
+wait
+sleep 600
+`
+	if err := os.WriteFile(script, []byte(content), 0o755); err != nil {
+		t.Fatalf("write hanging verilator: %v", err)
+	}
+	return script
+}
+
+// A compile step that hangs is killed at the build timeout, together with
+// the processes it started, and the build is reported as failed. Without the
+// timeout the worker would wait for ever, holding the model's lock.
+func TestIntegrationHangingBuildIsKilledAtTheTimeout(t *testing.T) {
+	builder := isolatedBuilder(t)
+	survivorsDir := t.TempDir()
+	const childSeconds = 3
+	builder.verilator = hangingVerilator(t, survivorsDir, childSeconds)
+	builder.buildTimeout = 500 * time.Millisecond
+	tb, err := loadRepositoryManifest(t).FindTestbench("sha256")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	started := time.Now()
+	_, err = builder.EnsureBuilt(context.Background(), tb)
+	elapsed := time.Since(started)
+
+	var buildErr *BuildError
+	if !errors.As(err, &buildErr) {
+		t.Fatalf("EnsureBuilt returned %v, want a build error", err)
+	}
+	if buildErr.Attempts != buildAttempts {
+		t.Errorf("compile runs: got %d, want %d", buildErr.Attempts, buildAttempts)
+	}
+	if !strings.Contains(err.Error(), "did not finish within") {
+		t.Errorf("the error does not say that the build timed out: %v", err)
+	}
+	if elapsed > 20*time.Second {
+		t.Errorf("the build took %v; the compile step was not killed at the timeout", elapsed)
+	}
+
+	// Give the children of both compile runs time to do what they would do
+	// had they been left alive.
+	time.Sleep(time.Duration(childSeconds)*time.Second + time.Second - elapsed)
+	survivors, err := filepath.Glob(filepath.Join(survivorsDir, "survived-*"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(survivors) != 0 {
+		t.Errorf("%d child processes of the killed compile runs were still running", len(survivors))
+	}
 }
 
 // isolatedBuilder returns a Builder with its own empty build directory, so

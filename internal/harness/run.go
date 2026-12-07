@@ -27,9 +27,52 @@ const (
 const (
 	FailureSimCrash    = "sim_crash"    // the simulator was killed by a signal
 	FailureWallTimeout = "wall_timeout" // the wall-clock limit expired
+	FailureOutputLimit = "output_limit" // the simulator printed more than a log may hold
 	FailureUnknown     = "unknown"      // failed without saying why
 	FailureBuildFailed = "build_failed" // the model could not be compiled
 )
+
+// maxSimulatorOutputBytes bounds what one run may print. A testbench that
+// prints in a loop would otherwise fill the worker's disk long before the
+// wall-clock limit ends the run. A normal log is a few hundred bytes, and the
+// coordinator keeps at most 256 KiB of any log.
+const maxSimulatorOutputBytes = 16 << 20
+
+// simulatorWaitDelay is how long to wait for the simulator's output to end
+// after the simulator itself was killed.
+const simulatorWaitDelay = 5 * time.Second
+
+var errOutputLimit = errors.New("output limit reached")
+
+// limitedWriter passes the simulator's output on to the log file until the
+// limit is reached. The write that would cross the limit is cut short,
+// onLimit is called once, and every later write fails.
+//
+// exec.Cmd calls Write from one goroutine, and that goroutine has ended by
+// the time Cmd.Run returns, so the fields need no lock.
+type limitedWriter struct {
+	file      *os.File
+	remaining int64
+	exceeded  bool
+	onLimit   func()
+}
+
+func (w *limitedWriter) Write(data []byte) (int, error) {
+	if w.exceeded {
+		return 0, errOutputLimit
+	}
+	if int64(len(data)) <= w.remaining {
+		written, err := w.file.Write(data)
+		w.remaining -= int64(written)
+		return written, err
+	}
+	// Keep what still fits, then stop.
+	written, _ := w.file.Write(data[:w.remaining])
+	w.remaining = 0
+	w.exceeded = true
+	w.onLimit()
+	return written, errOutputLimit
+}
 
 // Exit codes of a testbench binary. They mirror tb/common/tb_util.h.
 const (
@@ -258,13 +301,18 @@ func simulate(ctx context.Context, tb Testbench, model Model, result *Result, lo
 	runContext, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
+	// The simulator's output goes to the log through a writer that stops at
+	// a limit and then ends the run.
+	output := &limitedWriter{file: logFile, remaining: maxSimulatorOutputBytes, onLimit: cancel}
 	command := exec.CommandContext(runContext, model.Binary, args...)
-	command.Stdout = logFile
-	command.Stderr = logFile
+	command.Stdout = output
+	command.Stderr = output
+	command.WaitDelay = simulatorWaitDelay
 
 	started := time.Now()
 	runErr := command.Run()
 	result.WallSeconds = time.Since(started).Seconds()
+	outputLimitExceeded := output.exceeded
 
 	// If the caller cancelled, the simulator was killed on purpose and there
 	// is no meaningful result.
@@ -274,7 +322,9 @@ func simulate(ctx context.Context, tb Testbench, model Model, result *Result, lo
 
 	wallTimedOut := errors.Is(runContext.Err(), context.DeadlineExceeded)
 	exitCode, signalName, err := exitStatus(runErr)
-	if err != nil {
+	// A simulator that ran into the output limit was stopped on purpose,
+	// however exec reports the way it ended.
+	if err != nil && !outputLimitExceeded {
 		return fmt.Errorf("start simulator %s: %w", model.Binary, err)
 	}
 	result.ExitCode = exitCode
@@ -282,9 +332,14 @@ func simulate(ctx context.Context, tb Testbench, model Model, result *Result, lo
 
 	// Failures the harness detects get a "%Error" line in the log, like
 	// failures the testbench detects.
+	outputLimitMessage := fmt.Sprintf("%s: [harness] output limit of %d bytes exceeded, simulator killed",
+		errorPrefix, maxSimulatorOutputBytes)
 	if wallTimedOut {
 		fmt.Fprintf(logFile, "%s: [harness] wall-clock limit of %ds exceeded, simulator killed\n",
 			errorPrefix, tb.TimeoutSeconds)
+	} else if outputLimitExceeded {
+		// The output may have been cut in the middle of a line.
+		fmt.Fprintf(logFile, "\n%s\n", outputLimitMessage)
 	} else if signalName != "" {
 		fmt.Fprintf(logFile, "%s: [harness] simulator terminated by signal: %s, after %.3fs\n",
 			errorPrefix, signalName, result.WallSeconds)
@@ -321,6 +376,10 @@ func simulate(ctx context.Context, tb Testbench, model Model, result *Result, lo
 	switch {
 	case wallTimedOut:
 		result.FailureKind = FailureWallTimeout
+	case outputLimitExceeded:
+		// Whatever the flood contained, the limit is why the run ended.
+		result.FailureKind = FailureOutputLimit
+		result.FailureMessage = outputLimitMessage
 	case signalName != "":
 		result.FailureKind = FailureSimCrash
 	case summary.Reason != "":

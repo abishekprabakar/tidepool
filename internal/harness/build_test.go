@@ -200,3 +200,79 @@ func TestBuildFailureBeforeCompilingHasAMessage(t *testing.T) {
 		t.Errorf("failure message does not explain the problem: %q", result.FailureMessage)
 	}
 }
+
+// A simulator that prints without end is stopped when its log reaches the
+// limit, long before the wall-clock limit, and the run is a failure of its
+// own kind.
+func TestSimulatorThatFloodsItsLogIsStopped(t *testing.T) {
+	dir := t.TempDir()
+	// The stand-in for a simulator prints one line for ever. The line looks
+	// like a testbench error, to show that the limit is still what the
+	// failure is filed under.
+	flooder := filepath.Join(dir, "flooder.sh")
+	script := "#!/bin/sh\nexec yes '%Error: [soc_tb] the same line again and again'\n"
+	if err := os.WriteFile(flooder, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	logPath := filepath.Join(dir, "run.log")
+	logFile, err := os.Create(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer logFile.Close()
+
+	result := Result{Test: "rand_alu", Seed: 1, CycleBudget: 1000, LogPath: logPath}
+	tb := Testbench{Name: "soc", TimeoutSeconds: 60}
+	started := time.Now()
+	err = simulate(context.Background(), tb, Model{Binary: flooder}, &result, logFile)
+	elapsed := time.Since(started)
+	if err != nil {
+		t.Fatalf("simulate: %v", err)
+	}
+
+	if result.Status != StatusFail || result.FailureKind != FailureOutputLimit {
+		t.Errorf("status %s kind %q, want fail and %q", result.Status, result.FailureKind, FailureOutputLimit)
+	}
+	if !strings.Contains(result.FailureMessage, "output limit") {
+		t.Errorf("failure message does not mention the limit: %q", result.FailureMessage)
+	}
+	if elapsed > 30*time.Second {
+		t.Errorf("the run took %v; the simulator was not stopped at the limit", elapsed)
+	}
+	info, err := os.Stat(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The simulator's output up to the limit, plus the harness's own line.
+	if info.Size() < maxSimulatorOutputBytes || info.Size() > maxSimulatorOutputBytes+1024 {
+		t.Errorf("the log is %d bytes; want the limit of %d and one more line", info.Size(), maxSimulatorOutputBytes)
+	}
+}
+
+func TestLimitedWriterStopsAtTheLimit(t *testing.T) {
+	logFile := openTestLog(t)
+	limitReached := 0
+	writer := &limitedWriter{file: logFile, remaining: 10, onLimit: func() { limitReached++ }}
+
+	// Within the limit: passed on in full.
+	written, err := writer.Write([]byte("12345"))
+	if written != 5 || err != nil {
+		t.Fatalf("first write: %d, %v", written, err)
+	}
+	// Across the limit: only what still fits is kept.
+	written, err = writer.Write([]byte("67890abc"))
+	if written != 5 || !errors.Is(err, errOutputLimit) {
+		t.Errorf("write across the limit: %d, %v; want 5 and the limit error", written, err)
+	}
+	// After the limit: nothing more.
+	written, err = writer.Write([]byte("more"))
+	if written != 0 || !errors.Is(err, errOutputLimit) {
+		t.Errorf("write after the limit: %d, %v; want 0 and the limit error", written, err)
+	}
+	if limitReached != 1 {
+		t.Errorf("onLimit was called %d times, want once", limitReached)
+	}
+	if got := readTestLog(t, logFile); got != "1234567890" {
+		t.Errorf("the file holds %q, want the first ten bytes", got)
+	}
+}

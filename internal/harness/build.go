@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -19,7 +20,15 @@ type Builder struct {
 	buildDir         string // absolute directory for compiled models
 	verilator        string // Verilator executable
 	simulatorVersion string
+	// buildTimeout is how long one compile run may take.
+	buildTimeout time.Duration
 }
+
+// defaultBuildTimeout is the limit on one compile run. The models in this
+// repository compile in seconds. The limit is for a compiler that hangs: it
+// would hold the model's lock for ever, and with it every worker that waits
+// for that model, while their heartbeats keep the leases alive.
+const defaultBuildTimeout = 10 * time.Minute
 
 // Model is a compiled testbench.
 type Model struct {
@@ -109,7 +118,7 @@ func NewBuilder(ctx context.Context, root string, buildDir string) (*Builder, er
 		return nil, fmt.Errorf("resolve build directory: %w", err)
 	}
 
-	builder := &Builder{root: absRoot, buildDir: absBuildDir, verilator: "verilator"}
+	builder := &Builder{root: absRoot, buildDir: absBuildDir, verilator: "verilator", buildTimeout: defaultBuildTimeout}
 	version, err := builder.querySimulatorVersion(ctx)
 	if err != nil {
 		return nil, err
@@ -326,11 +335,23 @@ func (b *Builder) runVerilator(ctx context.Context, tb Testbench, modelDir strin
 	}
 	defer logFile.Close()
 
-	command := exec.CommandContext(ctx, b.verilator, args...)
+	buildContext, cancel := context.WithTimeout(ctx, b.buildTimeout)
+	defer cancel()
+	command := exec.CommandContext(buildContext, b.verilator, args...)
 	command.Dir = modelDir
 	command.Stdout = logFile
 	command.Stderr = logFile
+	// Verilator starts make, and make starts the compiler. Killing Verilator
+	// alone would leave those running, so the compile step gets a process
+	// group of its own and the whole group is killed.
+	command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	command.Cancel = func() error {
+		return syscall.Kill(-command.Process.Pid, syscall.SIGKILL)
+	}
 	if err := command.Run(); err != nil {
+		if errors.Is(buildContext.Err(), context.DeadlineExceeded) {
+			return fmt.Errorf("verilator did not finish within %s and was killed", b.buildTimeout)
+		}
 		return fmt.Errorf("verilator failed: %w\n%s", err, lastLines(logPath, 20))
 	}
 	if !fileExists(filepath.Join(modelDir, binaryName)) {
