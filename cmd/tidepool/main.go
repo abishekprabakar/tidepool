@@ -4,7 +4,9 @@
 //	tidepool coordinator                    run the coordinator
 //	tidepool worker                         run a worker
 //	tidepool submit regress.yaml --wait     submit a regression
+//	tidepool submit regress.yaml --no-cache run every job, ignoring the result cache
 //	tidepool status 3 --failures            show a regression's progress
+//	tidepool job 1042                       show a job's attempts and cache record
 //	tidepool log 1042                       print a job's log
 //	tidepool verify 3                       check that no job was lost or counted twice
 //	tidepool harness run --test rand_mix    run one test directly, no coordinator
@@ -32,6 +34,7 @@ const usageText = `usage: tidepool <command> [arguments]
 running a regression:
   submit FILE      submit a regression file to the coordinator
   status ID        show the progress and results of a regression
+  job JOB          show one job: its attempts and what the result cache did
   log JOB          print the log of a finished job
   verify ID        check that no job of a regression was lost or counted twice
 
@@ -73,6 +76,8 @@ func run(ctx context.Context, args []string, stdout io.Writer, stderr io.Writer)
 		return runSubmit(ctx, args[1:], stdout, stderr)
 	case "status":
 		return runStatus(ctx, args[1:], stdout, stderr)
+	case "job":
+		return runJob(ctx, args[1:], stdout, stderr)
 	case "log":
 		return runLog(ctx, args[1:], stdout, stderr)
 	case "verify":
