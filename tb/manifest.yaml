@@ -1,0 +1,112 @@
+# Testbenches tidepool can build, and the tests each one provides.
+#
+# Every file that goes into a compiled model is listed here. The harness hashes
+# exactly these files to decide whether a model has to be rebuilt. After each
+# build it also checks the compilers' dependency output against these lists, so
+# a file that was read but is not listed fails the build instead of silently
+# escaping the hash.
+#
+# A test depends on the files of the testbench it belongs to and on nothing
+# else. That is why there are two testbenches: a change to rtl/uart.v affects
+# every "soc" test and no "sha256" test.
+#
+# cycle_budget is roughly how many clock cycles one job simulates. The defaults
+# give jobs of about one second. Lower them for quick local runs, or pass
+# --cycle-budget on the command line.
+#
+# Paths are relative to the repository root.
+
+testbenches:
+  - name: soc
+    description: Whole SoC running a random RV32I program, checked against a reference model.
+    top_module: soc_top
+    rtl_files:
+      - dut/rv-secure-boot-soc/rtl/soc_top.v
+      - dut/rv-secure-boot-soc/rtl/rom_mem.v
+      - dut/rv-secure-boot-soc/rtl/ram_mem.v
+      - dut/rv-secure-boot-soc/rtl/uart.v
+      - dut/rv-secure-boot-soc/rtl/timer.v
+      - dut/rv-secure-boot-soc/rtl/sysctl.v
+      - dut/rv-secure-boot-soc/rtl/sha256_core.v
+      - dut/rv-secure-boot-soc/rtl/sha256_accel.v
+      - dut/rv-secure-boot-soc/generated/uart_regs.v
+      - dut/rv-secure-boot-soc/generated/timer_regs.v
+      - dut/rv-secure-boot-soc/generated/sha256_regs.v
+      - dut/rv-secure-boot-soc/generated/sysctl_regs.v
+      - dut/rv-secure-boot-soc/rtl/third_party/picorv32/picorv32.v
+    tb_files:
+      - tb/soc/soc.vlt
+      - tb/soc/main.cpp
+      - tb/soc/generator.cpp
+      - tb/soc/refmodel.cpp
+    # Files the ones above pull in with `include or #include.
+    included_files:
+      - dut/rv-secure-boot-soc/generated/memmap.vh
+      - dut/rv-secure-boot-soc/generated/regs.h
+      - tb/common/prng.h
+      - tb/common/tb_util.h
+      - tb/soc/dut_access.h
+      - tb/soc/program.h
+      - tb/soc/refmodel.h
+      - tb/soc/rv32.h
+    include_dirs:
+      - dut/rv-secure-boot-soc/generated
+      - dut/rv-secure-boot-soc/rtl
+      - tb/common
+      - tb/soc
+    verilator_flags: ["-O3", "--timescale", "1ns/1ps", "-Wno-lint", "-Wno-fatal"]
+    cxx_flags: ["-O2", "-std=c++17"]
+    timeout_seconds: 120
+    fault_kinds: [scoreboard_mismatch, cpu_trap, watchdog_timeout, sim_crash]
+    tests:
+      - name: rand_alu
+        description: Arithmetic, logic, shifts and upper-immediate instructions only.
+        cycle_budget: 7000000
+      - name: rand_mem
+        description: Arithmetic mixed with byte, half-word and word loads and stores.
+        cycle_budget: 7000000
+      - name: rand_branch
+        description: Arithmetic mixed with conditional branches, JAL and JALR.
+        cycle_budget: 7000000
+      - name: rand_mix
+        description: All 37 RV32I integer instructions.
+        cycle_budget: 7000000
+
+  - name: sha256
+    description: SHA-256 accelerator alone, random messages checked against a software SHA-256.
+    top_module: sha256_accel
+    rtl_files:
+      - dut/rv-secure-boot-soc/rtl/sha256_core.v
+      - dut/rv-secure-boot-soc/rtl/sha256_accel.v
+      - dut/rv-secure-boot-soc/generated/sha256_regs.v
+    tb_files:
+      - tb/sha256/main.cpp
+      - tb/sha256/sha256_ref.cpp
+    included_files:
+      - dut/rv-secure-boot-soc/generated/regs.h
+      - tb/common/prng.h
+      - tb/common/tb_util.h
+      - tb/sha256/sha256_ref.h
+    include_dirs:
+      - dut/rv-secure-boot-soc/generated
+      - dut/rv-secure-boot-soc/rtl
+      - tb/common
+      - tb/sha256
+    verilator_flags: ["-O3", "--timescale", "1ns/1ps", "-Wno-lint", "-Wno-fatal"]
+    cxx_flags: ["-O2", "-std=c++17"]
+    timeout_seconds: 120
+    # No cpu_trap: this testbench has no CPU.
+    fault_kinds: [scoreboard_mismatch, watchdog_timeout, sim_crash]
+    tests:
+      - name: sha_single
+        description: Messages of 0 to 55 bytes, which always fit in one block.
+        cycle_budget: 11000000
+      - name: sha_multi
+        description: Messages of up to 1023 bytes, spanning up to 17 blocks.
+        cycle_budget: 11000000
+      - name: sha_boundary
+        description: Message lengths on either side of the padding boundaries.
+        cycle_budget: 11000000
+      - name: sha_bswap
+        description: Little-endian writes with the hardware byte swap (CTRL.BSWAP) enabled.
+        cycle_budget: 11000000

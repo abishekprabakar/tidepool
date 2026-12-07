@@ -1,0 +1,19 @@
+// Signal visibility settings for the SoC testbench.
+//
+// This file marks four internal signals as visible from C++ so the testbench
+// can load a program without a hex file and read the final state without
+// firmware help. Doing this here keeps the DUT sources in dut/ byte-for-byte
+// unmodified. The C++ side is tb/soc/dut_access.h.
+//
+// (Comments in this file must not begin with the simulator's name: the tool
+// would read such a comment as a directive.)
+`verilator_config
+
+// CPU register file (x0..x31, then PicoRV32's four interrupt scratch registers)
+// and the program counter.
+public_flat_rw -module "picorv32" -var "cpuregs"
+public_flat_rd -module "picorv32" -var "reg_pc"
+
+// Memory arrays: ROM for the program, RAM for the scratch window.
+public_flat_rw -module "rom_mem" -var "mem"
+public_flat_rw -module "ram_mem" -var "mem"
