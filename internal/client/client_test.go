@@ -132,3 +132,27 @@ func TestBaseURLMayEndWithASlash(t *testing.T) {
 		t.Errorf("requested path %q, want /healthz", requestedPath)
 	}
 }
+
+func TestCacheLookupDecodesTheAnswer(t *testing.T) {
+	c := serverReplying(t, http.StatusOK, `{"outcome": "hit", "cache_key": "abc"}`)
+	response, err := c.CacheLookup(context.Background(), 7, "token", api.CacheEnvironment{})
+	if err != nil {
+		t.Fatalf("CacheLookup: %v", err)
+	}
+	if response.Outcome != api.CacheHit || response.CacheKey != "abc" {
+		t.Errorf("response decoded wrongly: %+v", response)
+	}
+}
+
+// A lookup the coordinator refuses must be recognisable, so that the worker
+// runs the job without the cache instead of retrying.
+func TestRejectedCacheLookupMatchesErrInvalidRequest(t *testing.T) {
+	c := serverReplying(t, http.StatusBadRequest, `{"code": "invalid_request", "error": "invalid request: image digest is empty"}`)
+	_, err := c.CacheLookup(context.Background(), 7, "token", api.CacheEnvironment{})
+	if !errors.Is(err, api.ErrInvalidRequest) {
+		t.Errorf("got %v, want an error matching ErrInvalidRequest", err)
+	}
+	if errors.Is(err, api.ErrLeaseLost) {
+		t.Error("a rejected lookup also matches ErrLeaseLost; the worker would drop the job")
+	}
+}

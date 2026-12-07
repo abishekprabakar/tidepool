@@ -2,6 +2,7 @@ package coordinator_test
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"io"
 	"log/slog"
@@ -58,24 +59,35 @@ type testServer struct {
 	client *client.Client
 	clock  *fakeClock
 	url    string
+	// database is a direct handle, for tests that change rows behind the
+	// coordinator's back.
+	database *sql.DB
 }
 
 func newTestServer(t *testing.T, config coordinator.Config) *testServer {
 	t.Helper()
-	jobStore := storetest.Open(t)
+	manifest := loadManifest(t)
+	return newTestServerWithManifest(t, config, func() (*harness.Manifest, error) { return manifest, nil })
+}
+
+// newTestServerWithManifest is newTestServer with a manifest source the test
+// controls.
+func newTestServerWithManifest(t *testing.T, config coordinator.Config, loader coordinator.ManifestLoader) *testServer {
+	t.Helper()
+	jobStore, database := storetest.OpenWithDB(t)
 	logs, err := logstore.Open(filepath.Join(t.TempDir(), "logs"))
 	if err != nil {
 		t.Fatalf("open log store: %v", err)
 	}
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	server, err := coordinator.New(jobStore, logs, loadManifest(t), config, logger)
+	server, err := coordinator.New(jobStore, logs, loader, config, logger)
 	if err != nil {
 		t.Fatalf("coordinator.New: %v", err)
 	}
 	httpServer := httptest.NewServer(server.Handler())
 	t.Cleanup(httpServer.Close)
 
-	return &testServer{server: server, client: client.New(httpServer.URL), url: httpServer.URL}
+	return &testServer{server: server, client: client.New(httpServer.URL), url: httpServer.URL, database: database}
 }
 
 // newTestServerWithFakeClock is newTestServer with a clock the test controls.

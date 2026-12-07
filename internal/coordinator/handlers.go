@@ -41,6 +41,8 @@ func (s *Server) writeError(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
 	case errors.Is(err, api.ErrNotFound):
 		writeJSON(w, http.StatusNotFound, api.ErrorResponse{Code: api.CodeNotFound, Message: err.Error()})
+	case errors.Is(err, api.ErrInvalidRequest):
+		writeJSON(w, http.StatusBadRequest, api.ErrorResponse{Code: api.CodeInvalidRequest, Message: err.Error()})
 	case errors.Is(err, api.ErrLeaseLost):
 		writeJSON(w, http.StatusConflict, api.ErrorResponse{
 			Code:    api.CodeLeaseLost,
@@ -101,7 +103,12 @@ func (s *Server) handleSubmit(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, maxSubmitBytes, &spec) {
 		return
 	}
-	if err := spec.Validate(s.manifest); err != nil {
+	manifest, err := s.loadManifest()
+	if err != nil {
+		s.writeError(w, r, fmt.Errorf("load manifest: %w", err))
+		return
+	}
+	if err := spec.Validate(manifest); err != nil {
 		writeBadRequest(w, "invalid regression: "+err.Error())
 		return
 	}
@@ -112,7 +119,8 @@ func (s *Server) handleSubmit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.logger.Info("regression submitted",
-		"regression", regressionID, "name", spec.Name, "priority", spec.Priority, "jobs", spec.JobCount())
+		"regression", regressionID, "name", spec.Name, "priority", spec.Priority, "jobs", spec.JobCount(),
+		"no_cache", spec.NoCache, "cache_audit_percent", spec.CacheAuditPercent)
 	writeJSON(w, http.StatusCreated, api.SubmitResponse{RegressionID: regressionID, Jobs: spec.JobCount()})
 }
 
@@ -249,6 +257,38 @@ func (s *Server) handleHeartbeat(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
 
+// handleCacheLookup answers a worker that asks whether the result of its
+// leased job is already known. On a hit the job is finished here and the
+// worker has nothing left to do.
+func (s *Server) handleCacheLookup(w http.ResponseWriter, r *http.Request) {
+	jobID, ok := pathID(w, r)
+	if !ok {
+		return
+	}
+	var request api.CacheLookupRequest
+	if !readJSON(w, r, maxSmallBytes, &request) {
+		return
+	}
+	response, err := s.store.CheckCache(r.Context(), jobID, request.LeaseToken, request.Environment, s.random, s.now())
+	if err != nil {
+		s.writeError(w, r, err)
+		return
+	}
+	s.logger.Debug("cache lookup", "job", jobID, "outcome", response.Outcome, "key", response.CacheKey)
+	writeJSON(w, http.StatusOK, response)
+}
+
+// handleCacheEntry shows what is stored under a cache key, for finding out
+// why a job was or was not served from the cache.
+func (s *Server) handleCacheEntry(w http.ResponseWriter, r *http.Request) {
+	entry, err := s.store.CacheEntry(r.Context(), r.PathValue("key"))
+	if err != nil {
+		s.writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, entry)
+}
+
 func (s *Server) handleResult(w http.ResponseWriter, r *http.Request) {
 	jobID, ok := pathID(w, r)
 	if !ok {
@@ -276,7 +316,7 @@ func (s *Server) handleResult(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	err = s.store.CompleteJob(r.Context(), jobID, report.LeaseToken, report.Result, logHash, s.now())
+	completion, err := s.store.CompleteJob(r.Context(), jobID, report.LeaseToken, report.Result, logHash, s.now())
 	if errors.Is(err, api.ErrLeaseLost) {
 		s.logger.Warn("result rejected: it came from a lease that is no longer valid", "job", jobID)
 	}
@@ -287,6 +327,12 @@ func (s *Server) handleResult(w http.ResponseWriter, r *http.Request) {
 	if report.Result.BuildRetries > 0 {
 		s.logger.Warn("a model build needed a retry",
 			"job", jobID, "build_retries", report.Result.BuildRetries, "status", report.Result.Status)
+	}
+	if completion.AuditOutcome == api.AuditMismatch {
+		// The mismatch is recorded and the entry withdrawn already; this
+		// line is for whoever watches the coordinator's log.
+		s.logger.Error("cache audit mismatch: a stored result was not reproduced and has been withdrawn",
+			"job", jobID, "detail", completion.AuditDetail)
 	}
 	s.logger.Debug("result recorded", "job", jobID, "status", report.Result.Status)
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})

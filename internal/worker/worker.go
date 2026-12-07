@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -25,11 +26,15 @@ import (
 type Coordinator interface {
 	Claim(ctx context.Context, workerID string) (*api.Lease, error)
 	Heartbeat(ctx context.Context, jobID int64, leaseToken string) error
+	CacheLookup(ctx context.Context, jobID int64, leaseToken string, environment api.CacheEnvironment) (api.CacheLookupResponse, error)
 	Report(ctx context.Context, jobID int64, report api.ResultReport) error
 }
 
-// Runner runs one test. *harness.Runner implements it.
+// Runner describes and runs tests. *harness.LiveRunner implements it.
 type Runner interface {
+	// Facts returns what a job's result depends on in this checkout, as the
+	// files are right now, without building or running anything.
+	Facts(test string, cycleBudget uint64) (harness.JobFacts, error)
 	Run(ctx context.Context, request harness.RunRequest) (harness.Result, error)
 }
 
@@ -40,6 +45,11 @@ type Config struct {
 	ID string
 	// LogDir is a scratch directory for the logs of jobs while they run.
 	LogDir string
+	// ImageDigest identifies the container image this worker runs in. It is
+	// part of every cache key. A worker that does not know it cannot say
+	// which compiler and harness produced a result, so with an empty
+	// ImageDigest the worker runs every job and never touches the cache.
+	ImageDigest string
 	// PollInterval is how long to wait before asking again when the queue is
 	// empty.
 	PollInterval time.Duration
@@ -72,6 +82,9 @@ type Worker struct {
 	coordinator Coordinator
 	runner      Runner
 	logger      *slog.Logger
+	// platform is the operating system and CPU architecture, e.g.
+	// "linux/arm64". It is part of every cache key.
+	platform string
 }
 
 // New returns a Worker.
@@ -90,6 +103,7 @@ func New(config Config, coordinator Coordinator, runner Runner, logger *slog.Log
 		coordinator: coordinator,
 		runner:      runner,
 		logger:      logger.With("worker", config.ID),
+		platform:    runtime.GOOS + "/" + runtime.GOARCH,
 	}, nil
 }
 
@@ -98,7 +112,11 @@ func New(config Config, coordinator Coordinator, runner Runner, logger *slog.Log
 // before Run returns, so a normal shutdown wastes no work and leaves no
 // lease behind.
 func (w *Worker) Run(ctx context.Context) {
-	w.logger.Info("worker started")
+	if w.config.ImageDigest == "" {
+		w.logger.Warn("worker started without an image digest: it will run every job and not use the result cache")
+	} else {
+		w.logger.Info("worker started", "image_digest", w.config.ImageDigest, "platform", w.platform)
+	}
 	for ctx.Err() == nil {
 		// The request is deliberately not cancelled by a shutdown. If it
 		// were, the coordinator could grant a lease whose reply is thrown
@@ -149,6 +167,10 @@ func (w *Worker) runJob(lease *api.Lease) {
 	})
 	defer stopHeartbeats()
 
+	if w.finishedByCache(lease, logger) {
+		return
+	}
+
 	result, runErr := w.runner.Run(runContext, harness.RunRequest{
 		Test:        lease.Test,
 		Seed:        lease.Seed,
@@ -169,6 +191,55 @@ func (w *Worker) runJob(lease *api.Lease) {
 		logger.Error("could not run the job; reporting it as an error", "error", runErr)
 	}
 	w.report(lease, report, logger)
+}
+
+// finishedByCache asks the coordinator whether the job's result is already
+// known. It returns true if there is nothing left for this worker to do: the
+// coordinator completed the job with a stored result, or the lease is gone.
+//
+// Anything that keeps the worker from asking, or from getting an answer,
+// makes it run the job without the cache. That is always safe: a job that
+// ran without a cache lookup is never stored in the cache.
+func (w *Worker) finishedByCache(lease *api.Lease, logger *slog.Logger) bool {
+	if lease.NoCache || w.config.ImageDigest == "" {
+		return false
+	}
+
+	facts, err := w.runner.Facts(lease.Test, lease.CycleBudget)
+	if err != nil {
+		// For example a source file is missing. The run that follows
+		// reports the problem properly.
+		logger.Warn("cannot describe the job for the cache; running it without the cache", "error", err)
+		return false
+	}
+	environment := api.CacheEnvironment{
+		ModelFingerprint: facts.ModelFingerprint,
+		SimulatorVersion: facts.SimulatorVersion,
+		CycleBudget:      facts.CycleBudget,
+		TimeoutSeconds:   facts.TimeoutSeconds,
+		FaultKinds:       facts.FaultKinds,
+		ImageDigest:      w.config.ImageDigest,
+		Platform:         w.platform,
+	}
+
+	response, err := w.coordinator.CacheLookup(context.Background(), lease.JobID, lease.Token, environment)
+	if errors.Is(err, api.ErrLeaseLost) {
+		logger.Warn("lease lost before the job started")
+		return true
+	}
+	if err != nil {
+		logger.Warn("cache lookup failed; running the job without the cache", "error", err)
+		return false
+	}
+
+	switch response.Outcome {
+	case api.CacheHit:
+		logger.Info("job finished from the cache", "cache_key", response.CacheKey)
+		return true
+	case api.CacheAudit:
+		logger.Info("cache hit chosen for an audit; running the job to check the stored result", "cache_key", response.CacheKey)
+	}
+	return false
 }
 
 // startHeartbeats extends the lease at the interval the coordinator asked

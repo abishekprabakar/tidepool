@@ -37,6 +37,13 @@ type RegressionSpec struct {
 	CycleBudget uint64 `json:"cycle_budget,omitempty" yaml:"cycle_budget"`
 	// Faults turns on fault injection for the regression's jobs.
 	Faults *harness.FaultConfig `json:"faults,omitempty" yaml:"faults"`
+
+	// NoCache makes every job run: the result cache is neither read nor
+	// written.
+	NoCache bool `json:"no_cache,omitempty" yaml:"no_cache"`
+	// CacheAuditPercent is the share of cache hits, from 0 to 100, that are
+	// run again so the stored result can be checked against a fresh one.
+	CacheAuditPercent float64 `json:"cache_audit_percent,omitempty" yaml:"cache_audit_percent"`
 }
 
 // SeedRange is the seeds First, First+1, ..., First+Count-1.
@@ -95,6 +102,13 @@ func (s *RegressionSpec) Validate(manifest *harness.Manifest) error {
 		if err := s.Faults.Validate(); err != nil {
 			return fmt.Errorf("faults: %w", err)
 		}
+	}
+	// The comparison is written so that NaN is rejected too.
+	if !(s.CacheAuditPercent >= 0 && s.CacheAuditPercent <= 100) {
+		return errors.New("cache_audit_percent must be between 0 and 100")
+	}
+	if s.NoCache && s.CacheAuditPercent > 0 {
+		return errors.New("no_cache and cache_audit_percent are both set; with the cache bypassed there are no hits to audit")
 	}
 	return s.validateTests(manifest)
 }

@@ -72,8 +72,8 @@ func (s *Store) ClaimJob(ctx context.Context, workerID string, now time.Time, le
 		var cycleBudget int64
 		var faults []byte
 		err = tx.QueryRowContext(ctx, `
-			SELECT cycle_budget, faults FROM regressions WHERE id = $1`, claimed.RegressionID,
-		).Scan(&cycleBudget, &faults)
+			SELECT cycle_budget, faults, no_cache FROM regressions WHERE id = $1`, claimed.RegressionID,
+		).Scan(&cycleBudget, &faults, &claimed.NoCache)
 		if err != nil {
 			return fmt.Errorf("read regression settings: %w", err)
 		}
@@ -121,8 +121,11 @@ func (s *Store) Heartbeat(ctx context.Context, jobID int64, token string, now ti
 // accepted. A worker whose lease expired gets api.ErrLeaseLost and its result
 // is not stored. Reporting the same result twice (a retry after a lost reply)
 // succeeds without changing anything.
-func (s *Store) CompleteJob(ctx context.Context, jobID int64, token string, result api.JobResult, logHash string, now time.Time) error {
-	return s.inTransaction(ctx, func(tx *sql.Tx) error {
+//
+// The returned Completion says what the result meant for the cache.
+func (s *Store) CompleteJob(ctx context.Context, jobID int64, token string, result api.JobResult, logHash string, now time.Time) (Completion, error) {
+	var completion Completion
+	err := s.inTransaction(ctx, func(tx *sql.Tx) error {
 		updateResult, err := tx.ExecContext(ctx, `
 			UPDATE jobs
 			SET state = 'done', lease_token = '', lease_expires_at = NULL,
@@ -140,6 +143,25 @@ func (s *Store) CompleteJob(ctx context.Context, jobID int64, token string, resu
 			return explainRejectedResult(ctx, tx, jobID, token)
 		}
 
+		// What the cache said when the worker asked about this attempt
+		// decides what happens to the result now.
+		var checkedOutcome, cacheKey string
+		var cacheInputs []byte
+		err = tx.QueryRowContext(ctx, `
+			SELECT cache_outcome, cache_key, cache_inputs FROM attempts
+			WHERE job_id = $1 AND lease_token = $2 AND outcome = 'running'`, jobID, token,
+		).Scan(&checkedOutcome, &cacheKey, &cacheInputs)
+		if errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("job %d is leased but has no running attempt for its lease", jobID)
+		}
+		if err != nil {
+			return fmt.Errorf("read attempt: %w", err)
+		}
+		completion, err = settleCache(ctx, tx, jobID, checkedOutcome, cacheKey, cacheInputs, result, logHash, now)
+		if err != nil {
+			return err
+		}
+
 		updateResult, err = tx.ExecContext(ctx, `
 			UPDATE attempts
 			SET outcome = 'completed', ended_at = $3,
@@ -147,26 +169,27 @@ func (s *Store) CompleteJob(ctx context.Context, jobID int64, token string, resu
 			    exit_code = $7, signal = $8, cycles = $9, wall_seconds = $10,
 			    model_fingerprint = $11, model_reused = $12,
 			    build_seconds = $13, build_wait_seconds = $14, build_retries = $15,
-			    fault_class = $16, fault_kind = $17, fault_fired = $18, log_hash = $19
+			    fault_class = $16, fault_kind = $17, fault_fired = $18, log_hash = $19,
+			    cycle_budget = $20, output_hash = $21,
+			    cache_outcome = $22, cache_stored = $23, audit_outcome = $24, audit_detail = $25
 			WHERE job_id = $1 AND lease_token = $2 AND outcome = 'running'`,
 			jobID, token, now,
 			result.Status, result.FailureKind, result.FailureMessage,
 			result.ExitCode, result.Signal, int64(result.Cycles), result.WallSeconds,
 			result.ModelFingerprint, result.ModelReused,
 			result.BuildSeconds, result.BuildWaitSeconds, result.BuildRetries,
-			result.Fault.Class, result.Fault.Kind, result.Fault.Fired, logHash)
+			result.Fault.Class, result.Fault.Kind, result.Fault.Fired, logHash,
+			int64(result.CycleBudget), result.OutputHash,
+			completion.CacheOutcome, completion.CacheStored, completion.AuditOutcome, completion.AuditDetail)
 		if err != nil {
 			return fmt.Errorf("store result: %w", err)
 		}
-		updated, err = updateResult.RowsAffected()
-		if err != nil {
-			return fmt.Errorf("store result: %w", err)
-		}
-		if updated != 1 {
-			return fmt.Errorf("job %d is leased but has no running attempt for its lease", jobID)
-		}
-		return nil
+		return expectOneRow(updateResult, fmt.Sprintf("job %d is leased but has no running attempt for its lease", jobID))
 	})
+	if err != nil {
+		return Completion{}, err
+	}
+	return completion, nil
 }
 
 // explainRejectedResult decides what to tell a worker whose result did not

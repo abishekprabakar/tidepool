@@ -7,6 +7,8 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -18,16 +20,46 @@ import (
 )
 
 // quickRunner stands in for the harness: every job takes a few milliseconds
-// and passes. The test is about leases, not about simulation.
-type quickRunner struct{}
+// and passes. The tests that use it are about leases and the cache, not
+// about simulation. It counts how many jobs it ran.
+type quickRunner struct {
+	runs atomic.Int64
+}
 
-func (quickRunner) Run(ctx context.Context, request harness.RunRequest) (harness.Result, error) {
+// quickFingerprint is the model fingerprint quickRunner reports for every
+// job, both when asked for facts and in its results.
+var quickFingerprint = strings.Repeat("5a", 32)
+
+const quickCycleBudget = 1000
+
+func (r *quickRunner) Facts(test string, cycleBudget uint64) (harness.JobFacts, error) {
+	return harness.JobFacts{
+		Testbench:        "quick",
+		ModelFingerprint: quickFingerprint,
+		SimulatorVersion: "quick simulator 1.0",
+		CycleBudget:      quickCycleBudget,
+		TimeoutSeconds:   60,
+		FaultKinds:       []string{harness.FaultScoreboardMismatch},
+	}, nil
+}
+
+func (r *quickRunner) Run(ctx context.Context, request harness.RunRequest) (harness.Result, error) {
+	r.runs.Add(1)
 	time.Sleep(5 * time.Millisecond)
 	log := fmt.Sprintf("test=%s seed=%d\nTB_RESULT status=pass\n", request.Test, request.Seed)
 	if err := os.WriteFile(request.LogPath, []byte(log), 0o644); err != nil {
 		return harness.Result{}, err
 	}
-	return harness.Result{Test: request.Test, Seed: request.Seed, Status: harness.StatusPass, WallSeconds: 0.005}, nil
+	return harness.Result{
+		Test:             request.Test,
+		Seed:             request.Seed,
+		Status:           harness.StatusPass,
+		Cycles:           quickCycleBudget + request.Seed,
+		CycleBudget:      quickCycleBudget,
+		WallSeconds:      0.005,
+		OutputHash:       fmt.Sprintf("output-%s-%d", request.Test, request.Seed),
+		ModelFingerprint: quickFingerprint,
+	}, nil
 }
 
 // The coordinator, its database and three workers run for real here, with
@@ -68,7 +100,7 @@ func TestEveryJobFinishesExactlyOnceWhenAWorkerDies(t *testing.T) {
 	for i := 0; i < healthyWorkers; i++ {
 		workerConfig := worker.DefaultConfig(fmt.Sprintf("healthy-%d", i), t.TempDir())
 		workerConfig.PollInterval = 20 * time.Millisecond
-		healthy, err := worker.New(workerConfig, ts.client, quickRunner{}, logger)
+		healthy, err := worker.New(workerConfig, ts.client, &quickRunner{}, logger)
 		if err != nil {
 			t.Fatalf("worker.New: %v", err)
 		}

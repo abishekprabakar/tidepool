@@ -7,6 +7,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/abishekprabakar/tidepool/internal/cachekey"
 	"github.com/abishekprabakar/tidepool/internal/harness"
 )
 
@@ -22,6 +23,21 @@ const (
 	AttemptRunning   = "running"   // the lease is live
 	AttemptCompleted = "completed" // the worker reported a result and it was accepted
 	AttemptExpired   = "expired"   // the worker stopped sending heartbeats
+)
+
+// What the result cache did for an attempt.
+const (
+	CacheHit    = "hit"    // a stored result was used; nothing ran
+	CacheMiss   = "miss"   // nothing was stored under the key; the job ran
+	CacheAudit  = "audit"  // a result was stored, and the job ran anyway to check it
+	CacheBypass = "bypass" // the cache was not consulted
+)
+
+// How an audit re-run compared with the stored result.
+const (
+	AuditMatch        = "match"        // the re-run reproduced the stored result
+	AuditMismatch     = "mismatch"     // it did not; the stored result was withdrawn
+	AuditInconclusive = "inconclusive" // the re-run could not be compared
 )
 
 // Failure kinds assigned outside the harness.
@@ -43,6 +59,11 @@ var ErrLeaseLost = errors.New("lease lost")
 
 // ErrNotFound means the regression or job does not exist.
 var ErrNotFound = errors.New("not found")
+
+// ErrInvalidRequest means a request was understood but cannot be accepted,
+// for example a cache lookup that leaves out part of the worker's
+// environment.
+var ErrInvalidRequest = errors.New("invalid request")
 
 // SubmitResponse is the reply to a submitted regression.
 type SubmitResponse struct {
@@ -72,6 +93,24 @@ type RegressionStatus struct {
 	// BuildRetries counts model compile runs that failed and were retried.
 	BuildRetries int `json:"build_retries"`
 
+	// The regression's cache settings.
+	NoCache           bool    `json:"no_cache"`
+	CacheAuditPercent float64 `json:"cache_audit_percent"`
+
+	// What the cache did, counted over jobs that have a result. Each such
+	// job is in exactly one of the four.
+	CacheHits     int `json:"cache_hits"`     // stored result used, nothing ran
+	CacheMisses   int `json:"cache_misses"`   // nothing stored, the job ran
+	CacheAudited  int `json:"cache_audited"`  // stored result found, job ran anyway to check it
+	CacheBypassed int `json:"cache_bypassed"` // cache not consulted
+	// CacheStored counts results written to the cache.
+	CacheStored int `json:"cache_stored"`
+
+	// How the audited jobs compared with the stored results.
+	AuditMatched      int `json:"audit_matched"`
+	AuditMismatched   int `json:"audit_mismatched"`
+	AuditInconclusive int `json:"audit_inconclusive"`
+
 	Finished bool `json:"finished"`
 	// ElapsedSeconds runs from submission to the last result, or to now
 	// while the regression is still running.
@@ -99,6 +138,12 @@ type Job struct {
 	Status         string `json:"status,omitempty"`
 	FailureKind    string `json:"failure_kind,omitempty"`
 	FailureMessage string `json:"failure_message,omitempty"`
+
+	// What the cache did for the attempt that produced the result, and for
+	// an audited job how the re-run compared with the stored result.
+	CacheOutcome string `json:"cache_outcome,omitempty"`
+	AuditOutcome string `json:"audit_outcome,omitempty"`
+	AuditDetail  string `json:"audit_detail,omitempty"`
 }
 
 // Attempt is one lease on a job and, if the worker finished, its result.
@@ -110,9 +155,21 @@ type Attempt struct {
 	EndedAt  *time.Time `json:"ended_at,omitempty"`
 	Outcome  string     `json:"outcome"`
 
-	// Result and LogHash are set when Outcome is "completed".
+	// Result and LogHash are set when Outcome is "completed". For a cache
+	// hit they are the stored result and the stored log.
 	Result  *JobResult `json:"result,omitempty"`
 	LogHash string     `json:"log_hash,omitempty"`
+
+	// CacheOutcome is empty until the cache has been consulted or the
+	// attempt has ended.
+	CacheOutcome string `json:"cache_outcome,omitempty"`
+	CacheKey     string `json:"cache_key,omitempty"`
+	// CacheInputs is what the key was computed from.
+	CacheInputs *cachekey.Inputs `json:"cache_inputs,omitempty"`
+	// CacheStored is true if this attempt's result was written to the cache.
+	CacheStored  bool   `json:"cache_stored,omitempty"`
+	AuditOutcome string `json:"audit_outcome,omitempty"`
+	AuditDetail  string `json:"audit_detail,omitempty"`
 }
 
 // JobDetail is a job together with every attempt made on it.
@@ -146,6 +203,10 @@ type Lease struct {
 	CycleBudget uint64               `json:"cycle_budget,omitempty"`
 	Faults      *harness.FaultConfig `json:"faults,omitempty"`
 
+	// NoCache is true if the regression bypasses the result cache. The
+	// worker then runs the job without asking the cache first.
+	NoCache bool `json:"no_cache,omitempty"`
+
 	// Token identifies this lease. Heartbeats and the result must carry it.
 	Token   string `json:"token"`
 	Attempt int    `json:"attempt"`
@@ -158,6 +219,62 @@ type Lease struct {
 type HeartbeatRequest struct {
 	LeaseToken string `json:"lease_token"`
 }
+
+// CacheEnvironment is what a worker reports about itself and its checkout
+// when it asks the cache about a job. Together with the job's own test,
+// seed and fault settings, which the coordinator has on record, it makes up
+// the cache key. Field by field it matches cachekey.Inputs.
+type CacheEnvironment struct {
+	ModelFingerprint string   `json:"model_fingerprint"`
+	SimulatorVersion string   `json:"simulator_version"`
+	CycleBudget      uint64   `json:"cycle_budget"`
+	TimeoutSeconds   int      `json:"timeout_seconds"`
+	FaultKinds       []string `json:"fault_kinds"`
+	ImageDigest      string   `json:"image_digest"`
+	Platform         string   `json:"platform"`
+}
+
+// CacheLookupRequest asks whether a leased job's result is already known.
+type CacheLookupRequest struct {
+	LeaseToken  string           `json:"lease_token"`
+	Environment CacheEnvironment `json:"environment"`
+}
+
+// CacheLookupResponse tells the worker what to do with the job.
+//
+//	hit     the job has been completed with the stored result; drop it
+//	miss    run the job and report the result
+//	audit   same as miss for the worker; the coordinator will compare
+//	bypass  run the job and report the result; the cache is not used
+type CacheLookupResponse struct {
+	Outcome  string `json:"outcome"`
+	CacheKey string `json:"cache_key,omitempty"`
+}
+
+// CacheEntry is a stored result, as shown by the cache inspection endpoint.
+type CacheEntry struct {
+	CacheKey string `json:"cache_key"`
+	// State is "valid" or "quarantined".
+	State  string `json:"state"`
+	Status string `json:"status,omitempty"`
+	Cycles uint64 `json:"cycles,omitempty"`
+	// WallSeconds is how long the run that produced the result took.
+	WallSeconds float64          `json:"wall_seconds,omitempty"`
+	OutputHash  string           `json:"output_hash,omitempty"`
+	LogHash     string           `json:"log_hash,omitempty"`
+	Inputs      *cachekey.Inputs `json:"inputs,omitempty"`
+	// SourceJobID is the job whose run produced the result; 0 if unknown.
+	SourceJobID      int64      `json:"source_job_id,omitempty"`
+	CreatedAt        time.Time  `json:"created_at"`
+	QuarantinedAt    *time.Time `json:"quarantined_at,omitempty"`
+	QuarantineReason string     `json:"quarantine_reason,omitempty"`
+}
+
+// Cache entry states.
+const (
+	CacheEntryValid       = "valid"
+	CacheEntryQuarantined = "quarantined"
+)
 
 // ResultReport is a worker handing in the result of a leased job.
 type ResultReport struct {
@@ -177,6 +294,10 @@ type JobResult struct {
 
 	Cycles      uint64  `json:"cycles"`
 	WallSeconds float64 `json:"wall_seconds"` // time spent running the simulator
+	// CycleBudget is the budget the run used.
+	CycleBudget uint64 `json:"cycle_budget,omitempty"`
+	// OutputHash is the SHA-256 of what the testbench printed.
+	OutputHash string `json:"output_hash,omitempty"`
 
 	ModelFingerprint string  `json:"model_fingerprint,omitempty"`
 	ModelReused      bool    `json:"model_reused"`
@@ -200,6 +321,8 @@ func ResultFromHarness(result harness.Result) JobResult {
 		Signal:           result.Signal,
 		Cycles:           result.Cycles,
 		WallSeconds:      result.WallSeconds,
+		CycleBudget:      result.CycleBudget,
+		OutputHash:       result.OutputHash,
 		ModelFingerprint: result.ModelFingerprint,
 		ModelReused:      result.ModelReused,
 		BuildSeconds:     result.BuildSeconds,
@@ -239,6 +362,7 @@ type ErrorResponse struct {
 
 // Error codes used in ErrorResponse.
 const (
-	CodeLeaseLost = "lease_lost"
-	CodeNotFound  = "not_found"
+	CodeLeaseLost      = "lease_lost"
+	CodeNotFound       = "not_found"
+	CodeInvalidRequest = "invalid_request"
 )

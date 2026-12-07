@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -56,6 +57,8 @@ func (e *StatusError) Is(target error) bool {
 		return e.Code == api.CodeLeaseLost
 	case api.ErrNotFound:
 		return e.Code == api.CodeNotFound
+	case api.ErrInvalidRequest:
+		return e.Code == api.CodeInvalidRequest
 	default:
 		return false
 	}
@@ -181,6 +184,13 @@ func (c *Client) JobLog(ctx context.Context, jobID int64) (string, error) {
 	return string(body), err
 }
 
+// CacheEntry returns what is stored under a cache key.
+func (c *Client) CacheEntry(ctx context.Context, key string) (api.CacheEntry, error) {
+	var reply api.CacheEntry
+	err := c.doJSON(ctx, http.MethodGet, "/api/v1/cache/"+url.PathEscape(key), nil, &reply)
+	return reply, err
+}
+
 // ------------------------------------------------------------ for workers
 
 // Claim asks for a job. It returns nil, with no error, when the queue is
@@ -206,6 +216,17 @@ func (c *Client) Heartbeat(ctx context.Context, jobID int64, leaseToken string) 
 	_, _, err := c.do(ctx, http.MethodPost, fmt.Sprintf("/api/v1/jobs/%d/heartbeat", jobID),
 		api.HeartbeatRequest{LeaseToken: leaseToken})
 	return err
+}
+
+// CacheLookup asks whether the result of a leased job is already known. On
+// a hit the coordinator has finished the job and the worker must not run or
+// report it. It returns an error matching api.ErrLeaseLost if the lease is
+// no longer valid.
+func (c *Client) CacheLookup(ctx context.Context, jobID int64, leaseToken string, environment api.CacheEnvironment) (api.CacheLookupResponse, error) {
+	var reply api.CacheLookupResponse
+	err := c.doJSON(ctx, http.MethodPost, fmt.Sprintf("/api/v1/jobs/%d/cache-lookup", jobID),
+		api.CacheLookupRequest{LeaseToken: leaseToken, Environment: environment}, &reply)
+	return reply, err
 }
 
 // Report hands in the result of a leased job. It returns an error matching

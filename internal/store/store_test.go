@@ -318,7 +318,7 @@ func TestStaleResultIsRejected(t *testing.T) {
 	expire(t, s, after(11))
 	leaseB := claim(t, s, "worker-b", after(12))
 
-	err := s.CompleteJob(ctx, leaseA.JobID, leaseA.Token, failResult(), "log-of-a", after(13))
+	_, err := s.CompleteJob(ctx, leaseA.JobID, leaseA.Token, failResult(), "log-of-a", after(13))
 	if !errors.Is(err, api.ErrLeaseLost) {
 		t.Fatalf("stale result from worker-a: got %v, want ErrLeaseLost", err)
 	}
@@ -329,7 +329,7 @@ func TestStaleResultIsRejected(t *testing.T) {
 		t.Fatalf("job state after the rejected result is %q, want it still leased to worker-b", state)
 	}
 
-	if err := s.CompleteJob(ctx, leaseB.JobID, leaseB.Token, passResult(), "log-of-b", after(14)); err != nil {
+	if _, err := s.CompleteJob(ctx, leaseB.JobID, leaseB.Token, passResult(), "log-of-b", after(14)); err != nil {
 		t.Fatalf("result from worker-b: %v", err)
 	}
 
@@ -357,7 +357,7 @@ func TestResultAfterRequeueIsRejected(t *testing.T) {
 	lease := claim(t, s, "worker-a", startTime)
 	expire(t, s, after(11))
 
-	err := s.CompleteJob(context.Background(), lease.JobID, lease.Token, passResult(), "log", after(12))
+	_, err := s.CompleteJob(context.Background(), lease.JobID, lease.Token, passResult(), "log", after(12))
 	if !errors.Is(err, api.ErrLeaseLost) {
 		t.Fatalf("result after requeue: got %v, want ErrLeaseLost", err)
 	}
@@ -374,7 +374,7 @@ func TestLateResultOnAnUnexpiredLeaseIsAccepted(t *testing.T) {
 	submit(t, s, []string{"rand_alu"}, 1)
 	lease := claim(t, s, "worker-a", startTime)
 
-	if err := s.CompleteJob(context.Background(), lease.JobID, lease.Token, passResult(), "log", after(15)); err != nil {
+	if _, err := s.CompleteJob(context.Background(), lease.JobID, lease.Token, passResult(), "log", after(15)); err != nil {
 		t.Fatalf("late result: %v", err)
 	}
 	if expired := expire(t, s, after(16)); len(expired) != 0 {
@@ -390,10 +390,10 @@ func TestRepeatedResultReportIsHarmless(t *testing.T) {
 	submit(t, s, []string{"rand_alu"}, 1)
 	lease := claim(t, s, "worker-a", startTime)
 
-	if err := s.CompleteJob(ctx, lease.JobID, lease.Token, passResult(), "log-1", after(1)); err != nil {
+	if _, err := s.CompleteJob(ctx, lease.JobID, lease.Token, passResult(), "log-1", after(1)); err != nil {
 		t.Fatalf("first report: %v", err)
 	}
-	if err := s.CompleteJob(ctx, lease.JobID, lease.Token, failResult(), "log-2", after(2)); err != nil {
+	if _, err := s.CompleteJob(ctx, lease.JobID, lease.Token, failResult(), "log-2", after(2)); err != nil {
 		t.Fatalf("repeated report: %v", err)
 	}
 
@@ -426,7 +426,7 @@ func TestCompletedAttemptHoldsTheReportedResult(t *testing.T) {
 		BuildRetries:     1,
 		Fault:            harness.FaultDecision{Class: harness.FaultClassFlaky, Kind: harness.FaultSimCrash, Fired: true},
 	}
-	if err := s.CompleteJob(context.Background(), lease.JobID, lease.Token, reported, "loghash", after(2)); err != nil {
+	if _, err := s.CompleteJob(context.Background(), lease.JobID, lease.Token, reported, "loghash", after(2)); err != nil {
 		t.Fatalf("CompleteJob: %v", err)
 	}
 
@@ -502,7 +502,7 @@ func TestRegressionStatusCountsStatesResultsAndBuildRetries(t *testing.T) {
 	reports := []api.JobResult{retried, failResult(), buildError}
 	for index, report := range reports {
 		lease := claim(t, s, "worker-a", after(index))
-		if err := s.CompleteJob(ctx, lease.JobID, lease.Token, report, "log", after(index+1)); err != nil {
+		if _, err := s.CompleteJob(ctx, lease.JobID, lease.Token, report, "log", after(index+1)); err != nil {
 			t.Fatalf("CompleteJob: %v", err)
 		}
 	}
@@ -517,7 +517,9 @@ func TestRegressionStatusCountsStatesResultsAndBuildRetries(t *testing.T) {
 		Jobs: 6, Queued: 2, Leased: 1, Done: 3,
 		Passed: 1, Failed: 1, Errors: 1,
 		ExpiredLeases: 0, BuildRetries: 2,
-		Finished: false, ElapsedSeconds: 30,
+		// The three results came in without the cache being asked.
+		CacheBypassed: 3,
+		Finished:      false, ElapsedSeconds: 30,
 	}
 	status.SubmittedAt = status.SubmittedAt.UTC()
 	if status != want {
@@ -531,7 +533,7 @@ func TestFinishedRegressionReportsTimeToLastResult(t *testing.T) {
 	regressionID := submit(t, s, []string{"rand_alu"}, 2)
 	for index := 0; index < 2; index++ {
 		lease := claim(t, s, "worker-a", after(index))
-		if err := s.CompleteJob(ctx, lease.JobID, lease.Token, passResult(), "log", after(index+4)); err != nil {
+		if _, err := s.CompleteJob(ctx, lease.JobID, lease.Token, passResult(), "log", after(index+4)); err != nil {
 			t.Fatalf("CompleteJob: %v", err)
 		}
 	}
@@ -560,7 +562,7 @@ func TestUnknownIDsAreNotFound(t *testing.T) {
 	if _, err := s.CompletedLogHash(ctx, 12345); !errors.Is(err, api.ErrNotFound) {
 		t.Errorf("CompletedLogHash of an unknown id: got %v, want ErrNotFound", err)
 	}
-	err := s.CompleteJob(ctx, 12345, "token", passResult(), "log", startTime)
+	_, err := s.CompleteJob(ctx, 12345, "token", passResult(), "log", startTime)
 	if !errors.Is(err, api.ErrLeaseLost) {
 		t.Errorf("CompleteJob of an unknown job: got %v, want ErrLeaseLost", err)
 	}
@@ -573,7 +575,7 @@ func TestDatabaseRefusesASecondResultForAJob(t *testing.T) {
 	ctx := context.Background()
 	submit(t, s, []string{"rand_alu"}, 1)
 	lease := claim(t, s, "worker-a", startTime)
-	if err := s.CompleteJob(ctx, lease.JobID, lease.Token, passResult(), "log", after(1)); err != nil {
+	if _, err := s.CompleteJob(ctx, lease.JobID, lease.Token, passResult(), "log", after(1)); err != nil {
 		t.Fatalf("CompleteJob: %v", err)
 	}
 

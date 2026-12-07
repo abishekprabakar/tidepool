@@ -69,7 +69,14 @@ func runCoordinator(ctx context.Context, args []string, stderr io.Writer) int {
 		return exitError
 	}
 
-	manifest, err := harness.LoadManifest(filepath.Join(*root, "tb", "manifest.yaml"))
+	// The manifest is read again for every submission. Reading it once here
+	// reports a broken or missing file at startup instead of at the first
+	// submission.
+	manifestPath := filepath.Join(*root, "tb", "manifest.yaml")
+	loadManifest := func() (*harness.Manifest, error) {
+		return harness.LoadManifest(manifestPath)
+	}
+	manifest, err := loadManifest()
 	if err != nil {
 		fmt.Fprintf(stderr, "tidepool: %v\n", err)
 		return exitError
@@ -93,7 +100,7 @@ func runCoordinator(ctx context.Context, args []string, stderr io.Writer) int {
 	config := defaults
 	config.LeaseDuration = *leaseDuration
 	config.MaxAttempts = *maxAttempts
-	server, err := coordinator.New(jobStore, logs, manifest, config, logger)
+	server, err := coordinator.New(jobStore, logs, loadManifest, config, logger)
 	if err != nil {
 		fmt.Fprintf(stderr, "tidepool: %v\n", err)
 		return exitError
@@ -177,6 +184,8 @@ func runWorker(ctx context.Context, args []string, stderr io.Writer) int {
 	var loc locations
 	addLocationFlags(flags, &loc)
 	workerID := flags.String("id", os.Getenv("TIDEPOOL_WORKER_ID"), "name of this worker (default: the host name)")
+	imageDigest := flags.String("image-digest", os.Getenv("TIDEPOOL_IMAGE_DIGEST"),
+		"digest of the container image this worker runs in; part of every cache key. Without it the worker does not use the result cache")
 	verbose := flags.Bool("verbose", false, "log debug messages")
 	if err := flags.Parse(args); err != nil {
 		return exitError
@@ -193,8 +202,9 @@ func runWorker(ctx context.Context, args []string, stderr io.Writer) int {
 		*workerID = hostname
 	}
 
-	manifest, err := loc.loadManifest()
-	if err != nil {
+	// The manifest is read again for every job. Reading it once here reports
+	// a broken or missing file at startup.
+	if _, err := loc.loadManifest(); err != nil {
 		fmt.Fprintf(stderr, "tidepool: %v\n", err)
 		return exitError
 	}
@@ -203,12 +213,13 @@ func runWorker(ctx context.Context, args []string, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "tidepool: %v\n", err)
 		return exitError
 	}
-	runner := harness.NewRunner(manifest, builder)
+	runner := harness.NewLiveRunner(builder)
 
 	// Job logs are kept here only while a job runs; the coordinator stores
 	// them. The directory is per worker so workers can share an out-dir.
 	scratchDir := filepath.Join(loc.outDir, "worker-"+*workerID)
 	config := worker.DefaultConfig(*workerID, scratchDir)
+	config.ImageDigest = *imageDigest
 	jobWorker, err := worker.New(config, client.New(*coordinatorURL), runner, logger)
 	if err != nil {
 		fmt.Fprintf(stderr, "tidepool: %v\n", err)

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math/rand/v2"
 	"net/http"
 	"time"
 
@@ -56,31 +57,40 @@ func (c Config) validate() error {
 // With three, a lease survives two lost heartbeats in a row.
 const heartbeatsPerLease = 3
 
+// ManifestLoader returns the current manifest. The coordinator calls it for
+// every submission, so a test added to tb/manifest.yaml can be submitted
+// without restarting anything.
+type ManifestLoader func() (*harness.Manifest, error)
+
 // Server implements the coordinator's REST API.
 type Server struct {
-	store    *store.Store
-	logs     *logstore.Store
-	manifest *harness.Manifest
-	config   Config
-	logger   *slog.Logger
+	store        *store.Store
+	logs         *logstore.Store
+	loadManifest ManifestLoader
+	config       Config
+	logger       *slog.Logger
 
 	// now is the clock for every lease decision. Tests replace it.
 	now func() time.Time
+	// random decides which cache hits are audited. It returns values in
+	// [0, 1). Tests replace it.
+	random func() float64
 }
 
 // New returns a Server. The manifest is used to check that submitted
 // regressions name tests that exist.
-func New(jobStore *store.Store, logs *logstore.Store, manifest *harness.Manifest, config Config, logger *slog.Logger) (*Server, error) {
+func New(jobStore *store.Store, logs *logstore.Store, loadManifest ManifestLoader, config Config, logger *slog.Logger) (*Server, error) {
 	if err := config.validate(); err != nil {
 		return nil, fmt.Errorf("coordinator config: %w", err)
 	}
 	return &Server{
-		store:    jobStore,
-		logs:     logs,
-		manifest: manifest,
-		config:   config,
-		logger:   logger,
-		now:      time.Now,
+		store:        jobStore,
+		logs:         logs,
+		loadManifest: loadManifest,
+		config:       config,
+		logger:       logger,
+		now:          time.Now,
+		random:       rand.Float64,
 	}, nil
 }
 
@@ -88,6 +98,12 @@ func New(jobStore *store.Store, logs *logstore.Store, manifest *harness.Manifest
 // to step past a lease's expiry without waiting.
 func (s *Server) SetClock(now func() time.Time) {
 	s.now = now
+}
+
+// SetRandom replaces the source of randomness for cache audits. It is meant
+// for tests, which use it to decide exactly which hits are audited.
+func (s *Server) SetRandom(random func() float64) {
+	s.random = random
 }
 
 // Handler returns the HTTP routes.
@@ -102,10 +118,12 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/regressions/{id}/attempts", s.handleListAttempts)
 	mux.HandleFunc("GET /api/v1/jobs/{id}", s.handleGetJob)
 	mux.HandleFunc("GET /api/v1/jobs/{id}/log", s.handleJobLog)
+	mux.HandleFunc("GET /api/v1/cache/{key}", s.handleCacheEntry)
 
 	// For workers.
 	mux.HandleFunc("POST /api/v1/leases", s.handleClaim)
 	mux.HandleFunc("POST /api/v1/jobs/{id}/heartbeat", s.handleHeartbeat)
+	mux.HandleFunc("POST /api/v1/jobs/{id}/cache-lookup", s.handleCacheLookup)
 	mux.HandleFunc("POST /api/v1/jobs/{id}/result", s.handleResult)
 	return mux
 }

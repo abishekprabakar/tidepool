@@ -1,6 +1,7 @@
 package api
 
 import (
+	"math"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -83,6 +84,10 @@ func TestValidateRejectsBadSpecs(t *testing.T) {
 		{"last seed too large", func(s *RegressionSpec) { s.Seeds.First = 1<<63 - 10 }, "seeds must not exceed"},
 		{"too many jobs", func(s *RegressionSpec) { s.Seeds.Count = MaxJobsPerRegression/2 + 1 }, "the limit is"},
 		{"bad fault settings", func(s *RegressionSpec) { s.Faults.Flaky.Percent = 200 }, "faults:"},
+		{"audit percent above 100", func(s *RegressionSpec) { s.CacheAuditPercent = 100.5 }, "cache_audit_percent"},
+		{"negative audit percent", func(s *RegressionSpec) { s.CacheAuditPercent = -0.1 }, "cache_audit_percent"},
+		{"audit percent that is not a number", func(s *RegressionSpec) { s.CacheAuditPercent = math.NaN() }, "cache_audit_percent"},
+		{"audit with the cache bypassed", func(s *RegressionSpec) { s.NoCache = true; s.CacheAuditPercent = 5 }, "no hits to audit"},
 		{"fault kind the testbench lacks", func(s *RegressionSpec) {
 			s.Faults.Deterministic.Kinds = []string{harness.FaultCPUTrap}
 		}, `test "sha_multi"`},
@@ -102,6 +107,30 @@ func TestValidateRejectsBadSpecs(t *testing.T) {
 		if !strings.Contains(err.Error(), testCase.wantError) {
 			t.Errorf("%s: error %q does not mention %q", testCase.name, err, testCase.wantError)
 		}
+	}
+}
+
+func TestCacheSettingsAreParsedFromTheFile(t *testing.T) {
+	spec, err := ParseSpecYAML([]byte("name: x\npriority: nightly\ntests: [rand_alu]\nseeds: {first: 1, count: 1}\ncache_audit_percent: 2.5\n"))
+	if err != nil {
+		t.Fatalf("ParseSpecYAML: %v", err)
+	}
+	if spec.CacheAuditPercent != 2.5 || spec.NoCache {
+		t.Errorf("audit=%v no_cache=%t, want 2.5 and false", spec.CacheAuditPercent, spec.NoCache)
+	}
+	if err := spec.Validate(loadManifest(t)); err != nil {
+		t.Errorf("valid spec rejected: %v", err)
+	}
+
+	bypass, err := ParseSpecYAML([]byte("name: x\npriority: nightly\ntests: [rand_alu]\nseeds: {first: 1, count: 1}\nno_cache: true\n"))
+	if err != nil {
+		t.Fatalf("ParseSpecYAML: %v", err)
+	}
+	if !bypass.NoCache {
+		t.Error("no_cache: true was not read")
+	}
+	if err := bypass.Validate(loadManifest(t)); err != nil {
+		t.Errorf("valid spec rejected: %v", err)
 	}
 }
 
@@ -173,7 +202,9 @@ func TestResultFromHarnessKeepsBuildFields(t *testing.T) {
 	harnessResult := harness.Result{
 		Status:           harness.StatusPass,
 		Cycles:           7,
+		CycleBudget:      5,
 		WallSeconds:      1.5,
+		OutputHash:       "out",
 		ModelFingerprint: "abc",
 		ModelReused:      false,
 		BuildSeconds:     4.5,
@@ -185,7 +216,9 @@ func TestResultFromHarnessKeepsBuildFields(t *testing.T) {
 	want := JobResult{
 		Status:           harness.StatusPass,
 		Cycles:           7,
+		CycleBudget:      5,
 		WallSeconds:      1.5,
+		OutputHash:       "out",
 		ModelFingerprint: "abc",
 		BuildSeconds:     4.5,
 		BuildWaitSeconds: 0.5,

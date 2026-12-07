@@ -26,15 +26,47 @@ type fakeCoordinator struct {
 	heartbeatErr error        // returned by every Heartbeat
 	reportErrs   []error      // returned by the first Report calls, one each
 
+	// cacheOutcome is the answer to every cache lookup; cacheErr, if set,
+	// is returned instead.
+	cacheOutcome string
+	cacheErr     error
+
 	heartbeats  int
 	reportCalls int
 	reports     []api.ResultReport // the reports that were accepted
 	// reportReplied gets a value after every Report call.
 	reportReplied chan struct{}
+	// lookups are the environments the worker sent with its cache lookups.
+	lookups []api.CacheEnvironment
+	// lookupReplied gets a value after every CacheLookup call.
+	lookupReplied chan struct{}
 }
 
 func newFakeCoordinator(leases ...*api.Lease) *fakeCoordinator {
-	return &fakeCoordinator{leases: leases, reportReplied: make(chan struct{}, 100)}
+	return &fakeCoordinator{
+		leases:        leases,
+		cacheOutcome:  api.CacheMiss,
+		reportReplied: make(chan struct{}, 100),
+		lookupReplied: make(chan struct{}, 100),
+	}
+}
+
+func (f *fakeCoordinator) CacheLookup(ctx context.Context, jobID int64, leaseToken string, environment api.CacheEnvironment) (api.CacheLookupResponse, error) {
+	f.mutex.Lock()
+	defer f.mutex.Unlock()
+	defer func() { f.lookupReplied <- struct{}{} }()
+
+	f.lookups = append(f.lookups, environment)
+	if f.cacheErr != nil {
+		return api.CacheLookupResponse{}, f.cacheErr
+	}
+	return api.CacheLookupResponse{Outcome: f.cacheOutcome, CacheKey: "key"}, nil
+}
+
+func (f *fakeCoordinator) lookupsSoFar() []api.CacheEnvironment {
+	f.mutex.Lock()
+	defer f.mutex.Unlock()
+	return append([]api.CacheEnvironment(nil), f.lookups...)
 }
 
 func (f *fakeCoordinator) Claim(ctx context.Context, workerID string) (*api.Lease, error) {
@@ -81,10 +113,47 @@ func (f *fakeCoordinator) snapshot() (heartbeats int, reportCalls int, reports [
 // fakeRunner stands in for the harness. run decides what a job does.
 type fakeRunner struct {
 	run func(ctx context.Context, request harness.RunRequest) (harness.Result, error)
+	// factsErr, if set, is what Facts returns.
+	factsErr error
+
+	mutex sync.Mutex
+	runs  int
 }
 
 func (f *fakeRunner) Run(ctx context.Context, request harness.RunRequest) (harness.Result, error) {
+	f.mutex.Lock()
+	f.runs++
+	f.mutex.Unlock()
 	return f.run(ctx, request)
+}
+
+func (f *fakeRunner) runCount() int {
+	f.mutex.Lock()
+	defer f.mutex.Unlock()
+	return f.runs
+}
+
+// testFacts is what the fake harness says about every job.
+func testFacts(cycleBudget uint64) harness.JobFacts {
+	facts := harness.JobFacts{
+		Testbench:        "soc",
+		ModelFingerprint: strings.Repeat("ab", 32),
+		SimulatorVersion: "Verilator 5.052",
+		CycleBudget:      12500000,
+		TimeoutSeconds:   120,
+		FaultKinds:       []string{harness.FaultCPUTrap},
+	}
+	if cycleBudget != 0 {
+		facts.CycleBudget = cycleBudget
+	}
+	return facts
+}
+
+func (f *fakeRunner) Facts(test string, cycleBudget uint64) (harness.JobFacts, error) {
+	if f.factsErr != nil {
+		return harness.JobFacts{}, f.factsErr
+	}
+	return testFacts(cycleBudget), nil
 }
 
 // passingRun writes a short log and passes.
@@ -111,16 +180,23 @@ func quietLogger() *slog.Logger {
 	return slog.New(slog.NewTextHandler(io.Discard, nil))
 }
 
-func newTestWorker(t *testing.T, coordinator Coordinator, run func(context.Context, harness.RunRequest) (harness.Result, error)) *Worker {
+const testImageDigest = "sha256:test-image"
+
+func testConfig(t *testing.T) Config {
 	t.Helper()
-	config := Config{
+	return Config{
 		ID:            "test-worker",
 		LogDir:        t.TempDir(),
+		ImageDigest:   testImageDigest,
 		PollInterval:  5 * time.Millisecond,
 		RetryInterval: 5 * time.Millisecond,
 		ReportTimeout: 5 * time.Second,
 	}
-	worker, err := New(config, coordinator, &fakeRunner{run: run}, quietLogger())
+}
+
+func newTestWorker(t *testing.T, coordinator Coordinator, run func(context.Context, harness.RunRequest) (harness.Result, error)) *Worker {
+	t.Helper()
+	worker, err := New(testConfig(t), coordinator, &fakeRunner{run: run}, quietLogger())
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
@@ -433,5 +509,166 @@ func TestShortenLogKeepsBeginningAndEnd(t *testing.T) {
 	}
 	if !bytes.Contains(got, []byte("[worker] log shortened")) {
 		t.Error("nothing says the log was shortened")
+	}
+}
+
+// ------------------------------------------------------------ result cache
+
+// A cache hit means the coordinator has finished the job. The worker must
+// not simulate and must not report.
+func TestWorkerDoesNotRunAJobTheCacheAnswered(t *testing.T) {
+	coordinator := newFakeCoordinator(testLease(1))
+	coordinator.cacheOutcome = api.CacheHit
+	runner := &fakeRunner{run: passingRun}
+	worker, err := New(testConfig(t), coordinator, runner, quietLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	runUntil(t, worker, coordinator.lookupReplied)
+	time.Sleep(30 * time.Millisecond) // give a wrong run or report time to happen
+
+	if runner.runCount() != 0 {
+		t.Errorf("the job was run %d times after a cache hit", runner.runCount())
+	}
+	if _, reportCalls, _ := coordinator.snapshot(); reportCalls != 0 {
+		t.Errorf("the worker reported %d results after a cache hit", reportCalls)
+	}
+}
+
+// On a miss, and when a hit is chosen for an audit, the job runs and its
+// result is reported. The worker sends the facts of its checkout together
+// with its image digest and platform.
+func TestWorkerRunsTheJobOnAMissOrAnAudit(t *testing.T) {
+	for _, outcome := range []string{api.CacheMiss, api.CacheAudit, api.CacheBypass} {
+		lease := testLease(1)
+		lease.CycleBudget = 5000
+		coordinator := newFakeCoordinator(lease)
+		coordinator.cacheOutcome = outcome
+		runner := &fakeRunner{run: passingRun}
+		worker, err := New(testConfig(t), coordinator, runner, quietLogger())
+		if err != nil {
+			t.Fatal(err)
+		}
+		runUntil(t, worker, coordinator.reportReplied)
+
+		if runner.runCount() != 1 {
+			t.Errorf("cache said %q: the job was run %d times, want 1", outcome, runner.runCount())
+		}
+		if _, _, reports := coordinator.snapshot(); len(reports) != 1 {
+			t.Errorf("cache said %q: %d reports, want 1", outcome, len(reports))
+		}
+		lookups := coordinator.lookupsSoFar()
+		if len(lookups) != 1 {
+			t.Fatalf("cache said %q: %d lookups, want 1", outcome, len(lookups))
+		}
+		environment := lookups[0]
+		facts := testFacts(5000)
+		if environment.ModelFingerprint != facts.ModelFingerprint || environment.SimulatorVersion != facts.SimulatorVersion ||
+			environment.CycleBudget != 5000 || environment.TimeoutSeconds != facts.TimeoutSeconds ||
+			len(environment.FaultKinds) != 1 {
+			t.Errorf("the lookup did not carry the job's facts: %+v", environment)
+		}
+		if environment.ImageDigest != testImageDigest {
+			t.Errorf("image digest in the lookup: %q", environment.ImageDigest)
+		}
+		if !strings.Contains(environment.Platform, "/") {
+			t.Errorf("platform in the lookup: %q, want something like linux/arm64", environment.Platform)
+		}
+	}
+}
+
+// A worker that cannot name its image cannot say what produced a result, so
+// it must leave the cache alone: no lookup, and the job runs.
+func TestWorkerWithoutAnImageDigestDoesNotUseTheCache(t *testing.T) {
+	coordinator := newFakeCoordinator(testLease(1))
+	coordinator.cacheOutcome = api.CacheHit // would be a hit if it asked
+	config := testConfig(t)
+	config.ImageDigest = ""
+	runner := &fakeRunner{run: passingRun}
+	worker, err := New(config, coordinator, runner, quietLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	runUntil(t, worker, coordinator.reportReplied)
+
+	if len(coordinator.lookupsSoFar()) != 0 {
+		t.Error("the worker asked the cache although it has no image digest")
+	}
+	if runner.runCount() != 1 {
+		t.Errorf("the job was run %d times, want 1", runner.runCount())
+	}
+}
+
+// --no-cache: the lease says so, and the worker runs the job without asking.
+func TestWorkerDoesNotAskTheCacheForANoCacheJob(t *testing.T) {
+	lease := testLease(1)
+	lease.NoCache = true
+	coordinator := newFakeCoordinator(lease)
+	coordinator.cacheOutcome = api.CacheHit
+	runner := &fakeRunner{run: passingRun}
+	worker, err := New(testConfig(t), coordinator, runner, quietLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	runUntil(t, worker, coordinator.reportReplied)
+
+	if len(coordinator.lookupsSoFar()) != 0 {
+		t.Error("the worker asked the cache for a job of a no-cache regression")
+	}
+	if runner.runCount() != 1 {
+		t.Errorf("the job was run %d times, want 1", runner.runCount())
+	}
+}
+
+// If the cache cannot be asked, the job still gets done: it is run.
+func TestWorkerRunsTheJobWhenTheCacheCannotBeAsked(t *testing.T) {
+	problems := map[string]func(coordinator *fakeCoordinator, runner *fakeRunner){
+		"the lookup request fails": func(coordinator *fakeCoordinator, runner *fakeRunner) {
+			coordinator.cacheErr = errors.New("connection refused")
+		},
+		"the coordinator rejects the lookup": func(coordinator *fakeCoordinator, runner *fakeRunner) {
+			coordinator.cacheErr = &client.StatusError{StatusCode: 400, Code: api.CodeInvalidRequest, Message: "image digest is empty"}
+		},
+		"the job's facts cannot be computed": func(coordinator *fakeCoordinator, runner *fakeRunner) {
+			runner.factsErr = errors.New("open rtl/missing.v: no such file or directory")
+		},
+	}
+	for name, cause := range problems {
+		coordinator := newFakeCoordinator(testLease(1))
+		runner := &fakeRunner{run: passingRun}
+		cause(coordinator, runner)
+		worker, err := New(testConfig(t), coordinator, runner, quietLogger())
+		if err != nil {
+			t.Fatal(err)
+		}
+		runUntil(t, worker, coordinator.reportReplied)
+
+		if runner.runCount() != 1 {
+			t.Errorf("%s: the job was run %d times, want 1", name, runner.runCount())
+		}
+		if _, _, reports := coordinator.snapshot(); len(reports) != 1 {
+			t.Errorf("%s: %d reports, want 1", name, len(reports))
+		}
+	}
+}
+
+// If the lease is already gone at the lookup, the job belongs to someone
+// else: no run, no report.
+func TestWorkerDropsAJobWhoseLeaseIsLostAtTheLookup(t *testing.T) {
+	coordinator := newFakeCoordinator(testLease(1))
+	coordinator.cacheErr = api.ErrLeaseLost
+	runner := &fakeRunner{run: passingRun}
+	worker, err := New(testConfig(t), coordinator, runner, quietLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	runUntil(t, worker, coordinator.lookupReplied)
+	time.Sleep(30 * time.Millisecond)
+
+	if runner.runCount() != 0 {
+		t.Errorf("the job was run %d times after its lease was lost", runner.runCount())
+	}
+	if _, reportCalls, _ := coordinator.snapshot(); reportCalls != 0 {
+		t.Errorf("the worker reported %d results after its lease was lost", reportCalls)
 	}
 }
