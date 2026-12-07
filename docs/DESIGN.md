@@ -1,0 +1,125 @@
+# tidepool design
+
+tidepool is a regression runner for hardware simulation: it schedules
+simulation jobs across workers, skips jobs whose inputs have not changed, and
+sorts the failures. This page is the design. Sections marked *(planned)*
+describe parts that are not built yet; the list at the end says what exists.
+
+## Problem
+
+The scenario tidepool is designed for is hypothetical. A verification team runs
+about 18,000 simulation jobs every night from a bash script started by cron.
+The run takes about 11 hours. About 30% of the jobs rerun a test whose inputs
+have not changed since the night before, and each morning engineers separate
+flaky failures from real bugs by hand.
+
+**Those figures are illustrative.** They set the scale and the shape of the
+problem. They were not measured anywhere. Every number tidepool does measure
+comes from its own benchmark, is produced on the workload in this repository,
+and is reported in `benchmark/RESULTS.md` and nowhere else.
+
+The scenario contains three separate kinds of waste: jobs run one at a time,
+jobs run that did not need to, and people do sorting that a program can do.
+
+## Goals
+
+1. Run a regression (a list of tests and seeds) on N workers. No job is lost
+   and none is counted twice, even when a worker dies in the middle of a job.
+2. Do not rerun a job whose inputs are unchanged. Never return a stored result
+   for a job whose inputs did change. The second half is the hard part.
+3. Tell flaky failures from repeatable ones without a person.
+4. Group failures that have the same cause.
+5. Run premerge work before nightly work, without starving nightly work.
+6. Record, per job, queue wait, run time and cache outcome, so a slow
+   regression can be explained.
+
+## Non-goals
+
+* A simulator or a build system. tidepool runs Verilator; it has one build step
+  per testbench and no general dependency graph.
+* High availability, multiple sites, autoscaling, user accounts. There is one
+  coordinator and one Postgres.
+* Commercial simulators and licence scheduling.
+* Coverage merging and waveform storage.
+* Fixing flaky tests. tidepool reports them.
+
+## Architecture
+
+```mermaid
+flowchart LR
+    CLI[tidepool submit] -- REST --> C[Coordinator]
+    C <--> PG[(Postgres<br/>jobs, leases, results)]
+    C --> LOGS[(Log store<br/>files named by hash)]
+    C --> D[Dashboard]
+    W[Workers 1..N] -- lease, heartbeat, report --> C
+    W --> H[Harness]
+    H --> M[Verilated model<br/>of the DUT]
+```
+
+**Workload.** The design under test is a small RISC-V SoC (`dut/`). Two
+testbenches drive it: `soc` runs a seeded random RV32I program on the whole SoC
+and compares the final registers and memory with a reference model, and
+`sha256` drives the SHA-256 accelerator alone with seeded random messages. A
+job is a test name plus a seed.
+
+**Harness.** Compiles a testbench into a model and runs one job on it. The
+model is identified by a fingerprint: a SHA-256 over the simulator version, the
+compile flags and the contents of every file listed for the testbench in
+`tb/manifest.yaml`.
+
+**Coordinator and workers** *(planned)*. The coordinator owns all state, in
+Postgres. Workers hold none: they ask for a job, receive a lease, send
+heartbeats while they run it and report the result. A lease that stops being
+renewed expires and its job goes back in the queue.
+
+**Result cache** *(planned)*. The key is a SHA-256 over the model fingerprint's
+inputs plus test name, seed, cycle budget, fault-injection settings and worker
+image digest. A hit returns the stored result and log without simulating.
+
+**Flaky detection and triage** *(planned)*. A failing job is rerun up to twice;
+if the outcomes disagree the test is marked flaky. Failure messages are
+normalized (numbers, hex values, timestamps and paths removed) and hashed into
+a signature, and failures are grouped by signature.
+
+## Key tradeoffs
+
+**Workers pull; the coordinator does not push.** The coordinator never needs a
+worker's address and has one way to notice a dead worker, the expired lease.
+The cost is that a dead worker's job waits a full lease period before anyone
+else picks it up.
+
+**Postgres is the queue.** Claiming a job and recording its result are
+transactions in the same store, which is what makes "exactly once" checkable
+with a query. A dedicated message broker would handle a higher job rate, which
+this workload does not need.
+
+**A test depends on its testbench's file list, and the list is verified.**
+Hashing the whole source tree would be simpler and always safe, but every edit
+would then invalidate every result. Per-testbench lists let an edit to
+`rtl/uart.v` leave the `sha256` results alone. The risk is a list that misses a
+file, so after each build the harness reads the compilers' dependency output
+and fails the build if a file was read that the manifest does not name.
+
+**Sources are mounted into the worker image, not built into it.** The image
+digest is part of the cache key because it fixes the simulator and compiler.
+If the RTL were inside the image, every RTL edit would change the digest and
+empty the cache.
+
+**Injected failures disturb the simulation.** The DUT passes all its tests, so
+failures for triage and flaky detection have to be made. A fault flips a memory
+bit, plants an illegal instruction, hangs the CPU or kills the simulator, and
+the testbench's ordinary checker then reports it. That keeps the error paths
+real, at the cost of failures that take real simulation time.
+
+**Only failures are rerun.** A flaky test that happens to pass is recorded as a
+pass. Catching it would mean running every job more than once.
+
+## What exists
+
+| Part | State |
+|---|---|
+| Design snapshot, two testbenches, harness, fault injection, worker image | built |
+| Coordinator, workers, leases, requeue | planned |
+| Result cache | planned |
+| Flaky detection, triage, priorities | planned |
+| Dashboard, metrics, benchmark | planned |
