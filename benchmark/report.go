@@ -59,9 +59,9 @@ func runReport(args []string) error {
 	fmt.Fprintln(out, "# Benchmark results")
 	fmt.Fprintln(out)
 	fmt.Fprintln(out, "Every number in this file was measured by the scripts in this directory, on the")
-	fmt.Fprintln(out, "machine named with each measurement. Nothing here is estimated or projected. The")
-	fmt.Fprintln(out, "file is generated: `go run ./benchmark report` writes it from the raw measurements")
-	fmt.Fprintln(out, "in `benchmark/results/`.")
+	fmt.Fprintln(out, "machine named with each measurement, or is computed from such numbers where the")
+	fmt.Fprintln(out, "text says so. Nothing is estimated. The file is generated: `go run ./benchmark report`")
+	fmt.Fprintln(out, "writes it from the raw measurements in `benchmark/results/`.")
 	fmt.Fprintln(out)
 	fmt.Fprintln(out, "The numbers describe these workloads on this machine: short Verilator simulations")
 	fmt.Fprintln(out, "of a small SoC, run by a few workers in containers on one laptop. They say nothing")
@@ -126,11 +126,12 @@ func seconds(value float64) string {
 }
 
 // ratio formats how many times faster one run is than another. A large ratio
-// comes from dividing by a small number and is not known to a decimal place,
-// so it is written without one.
+// comes from dividing by a small number, and a tenth of a second more or less
+// in that number moves it by several units, so it is rounded to the nearest
+// ten and marked as approximate.
 func ratio(value float64) string {
 	if value >= 100 {
-		return fmt.Sprintf("%.0fx", value)
+		return fmt.Sprintf("about %.0fx", math.Round(value/10)*10)
 	}
 	return fmt.Sprintf("%.1fx", value)
 }
@@ -260,22 +261,24 @@ func printThroughput(out io.Writer, baseline BaselineFile, repetitions []Tidepoo
 	if len(baseline.Runs) > 1 {
 		fmt.Fprintf(out, " (a) was run %s.\n", times(len(baseline.Runs)))
 	} else {
-		// Why only once: what the measured runs would add up to with three
-		// baseline runs, from the measurements themselves.
-		measured := 0.0
+		// Why only once: three times the one baseline run, plus the other
+		// runs as they were measured.
+		others := 0.0
 		for _, config := range configurations {
 			for _, wall := range config.walls() {
-				measured += wall
+				others += wall
 			}
 		}
-		withThree := (3*baselineWall + measured) / 60
+		withThree := (3*baselineWall + others) / 60
 		fmt.Fprintf(out, " (a) was run once.\n")
-		fmt.Fprintf(out, "One sequential run takes %s", seconds(baselineWall))
+		fmt.Fprintf(out, "One sequential run took %s.", seconds(baselineWall))
 		if withThree > 120 {
-			fmt.Fprintf(out, "; with three of them the measured runs alone would add up\nto %.0f minutes, past the two hours set for the whole benchmark", withThree)
+			fmt.Fprintf(out, " Three times that is %.0f minutes, and the runs of (b) to (d) took\n", 3*baselineWall/60)
+			fmt.Fprintf(out, "%.0f minutes together: %.0f minutes, past the two hours set for the whole benchmark.", others/60, withThree)
 		}
-		fmt.Fprintln(out, ". (a) is a single measurement and")
-		fmt.Fprintln(out, "should be read as one: there is no second run to show how much it varies.")
+		fmt.Fprintln(out, " (a) is a")
+		fmt.Fprintln(out, "single measurement and should be read as one: there is no second run to show how much")
+		fmt.Fprintln(out, "it varies.")
 	}
 
 	printBreakdown(out, baseline, baselineWall, median(baselineSimulation), median(baselineBuild), configurations)
@@ -312,8 +315,8 @@ func printLoads(out io.Writer, baseline BaselineFile, repetitions []TidepoolFile
 	}
 }
 
-// printBreakdown writes the table of where the time went. Every cell of a
-// tidepool column is the median of that number over the repetitions.
+// printBreakdown writes the table of where the time went. A tidepool column
+// shows one run, the one with the median wall-clock.
 func printBreakdown(out io.Writer, baseline BaselineFile, baselineWall float64, baselineSimulation float64, baselineBuild float64, configurations []configuration) {
 	fmt.Fprintln(out)
 	fmt.Fprintln(out, "### Where the time went")
@@ -374,6 +377,36 @@ func printBreakdown(out io.Writer, baseline BaselineFile, baselineWall float64, 
 	})
 	fmt.Fprintln(out)
 	fmt.Fprintln(out, "Each tidepool column shows the run whose wall-clock is the median of its configuration.")
+	printCompileTimes(out, configurations)
+}
+
+// printCompileTimes lists the compile time of every run. It is the one row of
+// the table that can differ several times over between runs of the same
+// configuration, and the reason is not in the table.
+func printCompileTimes(out io.Writer, configurations []configuration) {
+	var parts []string
+	for _, config := range configurations {
+		total := 0.0
+		builds := make([]float64, 0, len(config.runs))
+		for _, run := range config.runs {
+			builds = append(builds, run.Metrics.BuildSecondsTotal)
+			total += run.Metrics.BuildSecondsTotal
+		}
+		if total > 0 {
+			parts = append(parts, fmt.Sprintf("(%s) %s", config.letter, listOf(builds)))
+		}
+	}
+	if len(parts) == 0 {
+		return
+	}
+	fmt.Fprintln(out)
+	fmt.Fprintf(out, "Compiling the models, in every run: %s.\n", strings.Join(parts, "; "))
+	fmt.Fprintln(out, "The compile step goes through `ccache`, which the Verilator image contains and which")
+	fmt.Fprintln(out, "keeps compiled objects inside each container. A comment line changes none of the C++")
+	fmt.Fprintln(out, "that Verilator generates. So the recompile in (c) takes a fraction of a second if the")
+	fmt.Fprintln(out, "first SoC job goes to the worker that compiled the SoC model in (b), and longer if it")
+	fmt.Fprintln(out, "goes to another worker.")
+	fmt.Fprintln(out, "The benchmark does not control or record which worker that is.")
 }
 
 // medianRun returns the run of a configuration whose wall-clock is the
@@ -440,9 +473,9 @@ func printThroughputFindings(out io.Writer, baseline BaselineFile, baselineWall 
 	fmt.Fprintln(out)
 	fmt.Fprintf(out, "**Nothing changed: %s for %s jobs.** ", seconds(sameWall), thousands(sameRun.Jobs))
 	fmt.Fprintf(out, "No simulation runs and no model is compiled. What is left\n")
-	fmt.Fprintf(out, "is one lease and one cache lookup per job, %s at the median. This is the floor for a\n",
+	fmt.Fprintf(out, "is one lease and one cache lookup per job; the lookup takes %s at the median. This is\n",
 		milliseconds(sameRun.Metrics.CacheLookup.Median))
-	fmt.Fprintf(out, "regression of this size on this stack.\n")
+	fmt.Fprintf(out, "the floor for a regression of this size on this stack.\n")
 
 	lookupShare := coldRun.Metrics.CacheLookup.Total / (float64(workers) * coldRun.ElapsedSeconds)
 	fmt.Fprintln(out)

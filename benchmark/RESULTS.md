@@ -1,9 +1,9 @@
 # Benchmark results
 
 Every number in this file was measured by the scripts in this directory, on the
-machine named with each measurement. Nothing here is estimated or projected. The
-file is generated: `go run ./benchmark report` writes it from the raw measurements
-in `benchmark/results/`.
+machine named with each measurement, or is computed from such numbers where the
+text says so. Nothing is estimated. The file is generated: `go run ./benchmark report`
+writes it from the raw measurements in `benchmark/results/`.
 
 The numbers describe these workloads on this machine: short Verilator simulations
 of a small SoC, run by a few workers in containers on one laptop. They say nothing
@@ -16,7 +16,7 @@ this file has no number for how much faster tidepool runs a regression.
 
 ## Priority scheduling
 
-Measured on 2026-12-07. Machine: Apple M5, 10 cores, 16 GB of memory, macOS 26.5.1. Docker 29.7.2 with 10 CPUs and 7.7 GB of memory. go1.27.2.
+Measured on 2026-12-07. Machine: Apple M5, 10 cores, 16 GB of memory, macOS 26.5.1, power source not recorded. Docker 29.7.2 with 10 CPUs and 7.7 GB of memory. go1.27.2.
 
 A nightly regression of 500 jobs is submitted to 4 workers. When 100 of its jobs are
 done, a premerge regression of 50 jobs is submitted. Every job simulates for about one

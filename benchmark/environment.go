@@ -98,6 +98,8 @@ func (e Environment) describe() string {
 	machine := fmt.Sprintf("%s, %s, %s GB of memory, %s", e.CPU, cores, e.MemoryGB, e.OS)
 	if e.Power != "" {
 		machine += ", on " + e.Power + " power"
+	} else {
+		machine += ", power source not recorded"
 	}
 	return fmt.Sprintf("%s. %s. %s.", machine, e.Docker, e.GoVersion)
 }
