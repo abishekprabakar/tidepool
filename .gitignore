@@ -1,0 +1,10 @@
+# build output: compiled simulation models, Go binaries
+/build/
+/bin/
+
+# run output: logs and result records
+/out/
+
+# local-only fault configs and scratch files
+*.local.yaml
+.DS_Store
