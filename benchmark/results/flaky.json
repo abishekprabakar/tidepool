@@ -1,0 +1,105 @@
+{
+  "environment": {
+    "measured_at": "2026-12-07",
+    "cpu": "Apple M5",
+    "cores": 10,
+    "core_kinds": "4 super and 6 efficiency",
+    "memory_gb": "16",
+    "power": "battery",
+    "os": "macOS 26.5.1",
+    "docker": "Docker 29.7.2 with 10 CPUs and 7.7 GB of memory",
+    "go_version": "go1.27.2",
+    "coordinator": {
+      "lease_seconds": 15,
+      "max_expired_leases": 3,
+      "nightly_delay_seconds": 900,
+      "max_reruns": 2
+    }
+  },
+  "deterministic_percent": 6,
+  "flaky_percent": 2,
+  "fail_probability": 0.5,
+  "runs": [
+    {
+      "repetition": 1,
+      "salt": "accuracy-1",
+      "jobs": 2000,
+      "reruns": 273,
+      "fails_every_run": {
+        "jobs": 124,
+        "passed": 0,
+        "failed": 124,
+        "flaky": 0,
+        "errors": 0
+      },
+      "fails_some_runs": {
+        "jobs": 41,
+        "passed": 23,
+        "failed": 4,
+        "flaky": 14,
+        "errors": 0
+      },
+      "untouched": {
+        "jobs": 1835,
+        "passed": 1835,
+        "failed": 0,
+        "flaky": 0,
+        "errors": 0
+      }
+    },
+    {
+      "repetition": 2,
+      "salt": "accuracy-2",
+      "jobs": 2000,
+      "reruns": 291,
+      "fails_every_run": {
+        "jobs": 126,
+        "passed": 0,
+        "failed": 126,
+        "flaky": 0,
+        "errors": 0
+      },
+      "fails_some_runs": {
+        "jobs": 46,
+        "passed": 22,
+        "failed": 8,
+        "flaky": 16,
+        "errors": 0
+      },
+      "untouched": {
+        "jobs": 1828,
+        "passed": 1828,
+        "failed": 0,
+        "flaky": 0,
+        "errors": 0
+      }
+    },
+    {
+      "repetition": 3,
+      "salt": "accuracy-3",
+      "jobs": 2000,
+      "reruns": 282,
+      "fails_every_run": {
+        "jobs": 124,
+        "passed": 0,
+        "failed": 124,
+        "flaky": 0,
+        "errors": 0
+      },
+      "fails_some_runs": {
+        "jobs": 36,
+        "passed": 16,
+        "failed": 6,
+        "flaky": 14,
+        "errors": 0
+      },
+      "untouched": {
+        "jobs": 1840,
+        "passed": 1840,
+        "failed": 0,
+        "flaky": 0,
+        "errors": 0
+      }
+    }
+  ]
+}

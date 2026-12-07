@@ -1,8 +1,18 @@
 # Benchmark results
 
 Every number in this file was measured by the scripts in this directory, on the
-machine named with each measurement. Nothing here is estimated. The raw
-measurements are in benchmark/results/.
+machine named with each measurement. Nothing here is estimated or projected. The
+file is generated: `go run ./benchmark report` writes it from the raw measurements
+in `benchmark/results/`.
+
+The numbers describe these workloads on this machine: short Verilator simulations
+of a small SoC, run by a few workers in containers on one laptop. They say nothing
+about other designs, other simulators or a real compute farm.
+
+**The main benchmark has not been measured yet.** It runs one 2,000-job regression
+sequentially, on four workers with a cold cache, and with a warm cache after an RTL
+edit. `make benchmark` measures it and adds its section to this file. Until then
+this file has no number for how much faster tidepool runs a regression.
 
 ## Priority scheduling
 
@@ -38,4 +48,44 @@ What the numbers say:
   nightly regression finishes 18.6 s later (168.0 s against 149.4 s): the premerge jobs are run in
   the middle of it instead of after it. The total amount of work is the same in both modes.
 
-Reproduce with: sh benchmark/priority.sh
+## Flaky detection against the fault injector's record
+
+Measured on 2026-12-07. Machine: Apple M5, 10 cores (4 super and 6 efficiency), 16 GB of memory, macOS 26.5.1, on battery power. Docker 29.7.2 with 10 CPUs and 7.7 GB of memory. go1.27.2.
+
+3 regressions of 2,000 short jobs each, 6,000 jobs in all, with fault injection: 6% of the
+jobs are made to fail on every run, and 2% are made to fail on each run with
+probability 0.5. Each regression picks other jobs. A failing job is run again up to 2
+times. The injector records what it did to every job; detection does not see that
+record, only whether each run passed. The table compares the two. No job came from the
+cache.
+
+| What the injector did to the job | Jobs | Verdict fail | Verdict flaky | Verdict pass | Verdict error |
+|---|---|---|---|---|---|
+| Made it fail on every run | 374 | 374 | 0 | 0 | 0 |
+| Made each run fail with probability 0.5 | 123 | 18 | 44 | 61 | 0 |
+| Nothing | 5,503 | 0 | 0 | 5,503 | 0 |
+
+What the numbers say:
+
+* **No false alarms.** Of the 5,877 jobs that were left alone or failed every time, 0 were
+  marked flaky. Of the 374 jobs that failed on every run, 374 were reported as failures.
+* **Detection finds 35.8% of the jobs that fail on some runs** (44 of 123). The rest are missed
+  in two ways, and both follow from the rule that only failures are run again.
+  61 (49.6%) passed their first run and were never run again; nothing was noticed.
+  18 (14.6%) failed 3 times in a row and were reported as real failures.
+* For comparison, the arithmetic for a job that fails each run with probability 0.5 and is
+  run at most 3 times gives flaky 37.5%, pass 50.0%, fail 12.5%. By the same arithmetic a job
+  that fails less often is found less often, because its first run is more likely to pass.
+
+## Reproducing
+
+```sh
+make benchmark            # the 2,000-job regression, four ways
+make benchmark-priority   # priority scheduling
+make benchmark-flaky      # flaky detection against the injector's record
+make benchmark-report     # rewrite this file from benchmark/results/ without measuring
+```
+
+Each of the first three starts a stack of its own under the compose project
+`tidepool-bench`, removes it afterwards, and rewrites this file. They need Docker with
+Compose, and Go. The machine should be doing nothing else while they run.
