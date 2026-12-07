@@ -48,6 +48,8 @@ while [ "$run" -le "$baseline_runs" ]; do
     stop_stack
     fresh_sources
     log="$results/baseline-$run.log"
+    # What else the machine is doing, sampled before the sweep starts.
+    load=$(go run ./benchmark load)
     echo "sequential baseline, run $run of $baseline_runs"
     if ! compose run --rm harness sweep --seeds "$seeds" --quiet > "$log" 2>&1; then
         tail -20 "$log"
@@ -55,9 +57,9 @@ while [ "$run" -le "$baseline_runs" ]; do
         exit 1
     fi
     if [ "$run" -eq 1 ]; then
-        go run ./benchmark baseline --log "$log" --out "$results/baseline.json"
+        go run ./benchmark baseline --log "$log" --out "$results/baseline.json" --load-before "$load"
     else
-        go run ./benchmark baseline --log "$log" --out "$results/baseline.json" --append
+        go run ./benchmark baseline --log "$log" --out "$results/baseline.json" --load-before "$load" --append
     fi
     run=$((run + 1))
 done

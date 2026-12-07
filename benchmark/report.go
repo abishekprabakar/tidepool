@@ -223,6 +223,7 @@ func printThroughput(out io.Writer, baseline BaselineFile, repetitions []Tidepoo
 	fmt.Fprintln(out, "## One regression, four ways")
 	fmt.Fprintln(out)
 	fmt.Fprintf(out, "Measured on %s. Machine: %s\n", first.Environment.MeasuredAt, first.Environment.describe())
+	printLoads(out, baseline, repetitions)
 	fmt.Fprintln(out)
 	fmt.Fprintf(out, "The regression is all %d tests with %d seeds each: %s jobs, each about one second of\n",
 		len(allTests()), jobs/len(allTests()), thousands(jobs))
@@ -279,6 +280,36 @@ func printThroughput(out io.Writer, baseline BaselineFile, repetitions []Tidepoo
 
 	printBreakdown(out, baseline, baselineWall, median(baselineSimulation), median(baselineBuild), configurations)
 	printThroughputFindings(out, baseline, baselineWall, median(baselineSimulation), cold, warmEdit, warmSame, editedName)
+}
+
+// printLoads says what else the machine was doing before each measurement,
+// if that was recorded. The benchmark does not run on a machine of its own,
+// and a reader should be able to see how quiet the machine was.
+func printLoads(out io.Writer, baseline BaselineFile, repetitions []TidepoolFile) {
+	recorded := false
+	for _, run := range baseline.Runs {
+		recorded = recorded || run.LoadBefore.Known
+	}
+	for _, repetition := range repetitions {
+		recorded = recorded || repetition.LoadBefore.Known
+	}
+	if !recorded {
+		return
+	}
+	fmt.Fprintln(out)
+	fmt.Fprintln(out, "The machine was not reserved for the benchmark. What else it was doing, sampled over")
+	fmt.Fprintf(out, "%d seconds just before each measurement started:\n", loadSampleSeconds)
+	fmt.Fprintln(out)
+	for index, run := range baseline.Runs {
+		label := "(a)"
+		if len(baseline.Runs) > 1 {
+			label = fmt.Sprintf("(a), run %d", index+1)
+		}
+		fmt.Fprintf(out, "* %s: %s\n", label, run.LoadBefore.describe())
+	}
+	for _, repetition := range repetitions {
+		fmt.Fprintf(out, "* (b) to (d), repetition %d: %s\n", repetition.Repetition, repetition.LoadBefore.describe())
+	}
 }
 
 // printBreakdown writes the table of where the time went. Every cell of a

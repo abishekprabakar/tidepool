@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -45,6 +46,8 @@ type BaselineRun struct {
 	// SimulationSeconds is the simulator's run time, summed over the jobs.
 	SimulationSeconds float64 `json:"simulation_seconds"`
 	BuildSeconds      float64 `json:"build_seconds"`
+	// LoadBefore is what else the machine was doing before the sweep.
+	LoadBefore Load `json:"load_before"`
 }
 
 // BaselineFile holds the sequential runs.
@@ -118,6 +121,7 @@ func runBaseline(args []string) error {
 	logPath := flags.String("log", "", "output of \"tidepool harness sweep\" (required)")
 	outPath := flags.String("out", "", "result file to write (required)")
 	appendRun := flags.Bool("append", false, "add the run to the runs already in the result file")
+	loadBefore := flags.String("load-before", "", "output of \"benchmark load\", taken before the sweep started")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
@@ -128,6 +132,11 @@ func runBaseline(args []string) error {
 	run, err := parseSweepLog(*logPath)
 	if err != nil {
 		return err
+	}
+	if *loadBefore != "" {
+		if err := json.Unmarshal([]byte(*loadBefore), &run.LoadBefore); err != nil {
+			return fmt.Errorf("--load-before: %w", err)
+		}
 	}
 	result := BaselineFile{}
 	if *appendRun {
@@ -176,6 +185,8 @@ type TidepoolFile struct {
 	Environment Environment `json:"environment"`
 	Repetition  int         `json:"repetition"`
 	EditedFile  string      `json:"edited_file"`
+	// LoadBefore is what else the machine was doing before the cold run.
+	LoadBefore Load `json:"load_before"`
 
 	Cold          TidepoolRun `json:"cold"`
 	WarmAfterEdit TidepoolRun `json:"warm_after_edit"`
@@ -216,7 +227,9 @@ func runTidepool(args []string) error {
 		Environment: describeEnvironment(info),
 		Repetition:  *repetition,
 		EditedFile:  editedFile,
+		LoadBefore:  measureLoad(),
 	}
+	fmt.Printf("before the cold run: %s\n", result.LoadBefore.describe())
 	jobCount := len(allTests()) * *seeds
 	socJobs := len(socTests) * *seeds
 

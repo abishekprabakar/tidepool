@@ -29,7 +29,7 @@ import (
 
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "usage: benchmark baseline|tidepool|priority|flaky|report [flags]")
+		fmt.Fprintln(os.Stderr, "usage: benchmark baseline|tidepool|priority|flaky|load|report [flags]")
 		os.Exit(2)
 	}
 	var err error
@@ -42,6 +42,8 @@ func main() {
 		err = runPriority(os.Args[2:])
 	case "flaky":
 		err = runFlaky(os.Args[2:])
+	case "load":
+		err = runLoad()
 	case "report":
 		err = runReport(os.Args[2:])
 	default:
